@@ -1,0 +1,7 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="IOCPServer_FinalProject/IOCPServer_FinalProject.vcxproj" Id="7e0972c6-db41-4aa6-a018-6e8b97852634" />
+</Solution>

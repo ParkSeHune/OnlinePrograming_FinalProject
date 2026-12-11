@@ -1,4 +1,4 @@
-# Track only the Unity project inputs and repository files at the root.
+# Track only project inputs and repository files at the root.
 /*
 !/.gitignore
 !/README.md
@@ -146,3 +146,26 @@ crashlytics-build.properties
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# IOCP server sources and Visual Studio project files.
+!/Server/
+/Server/**
+!/Server/**/
+!/Server/**/*.c
+!/Server/**/*.cpp
+!/Server/**/*.h
+!/Server/**/*.hpp
+!/Server/**/*.sln
+!/Server/**/*.slnx
+!/Server/**/*.vcxproj
+!/Server/**/*.vcxproj.filters
+!/Server/README.md
+!/Server/thirdparty/hiredis/COPYING
+/Server/**/.vs/
+/Server/**/Debug/
+/Server/**/Release/
+/Server/**/x64/
+/Server/**/Win32/
+/Server/**/obj/
+/Server/**/out/
+/Server/**/build/

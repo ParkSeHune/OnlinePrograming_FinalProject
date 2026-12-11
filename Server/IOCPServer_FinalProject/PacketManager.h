@@ -1,0 +1,60 @@
+#pragma once
+#include "RoomManager.h"
+#include "RedisManager.h"
+#include <atomic>
+#include <array>
+#include <deque>
+#include <thread>
+#include <unordered_map>
+
+class PacketManager {
+public:
+    void Init(UINT32 maxClient);
+    bool Run(UINT16 redisPort);
+    void End();
+    void ReceivePacketData(UINT32 client, UINT32 size, char* data);
+    void PushSystemPacket(PacketInfo packet);
+    // Trusted server-side entry point, callable from the game logic or the local console.
+    void FinishMatch(std::string matchId, std::string winnerId);
+    std::function<void(UINT32, UINT32, char*)> SendPacketFunc;
+
+private:
+    struct Event {
+        enum class Kind { Connected, Disconnected, Bytes, Finish } kind;
+        UINT32 client = 0;
+        std::vector<char> bytes;
+        std::string matchId, winner;
+    };
+    struct PlayerSlot { UINT32 client; UINT64 session; std::string id; };
+    struct Match {
+        int room;
+        std::array<PlayerSlot,2> players;
+        std::string winner;
+        bool saving = false;
+    };
+    void Queue(Event event);
+    void ProcessPacket();
+    void ProcessEvent(const Event& event);
+    void ProcessBytes(UINT32 client, const std::vector<char>& bytes);
+    void ProcessLogin(UINT32 client, UINT16 size, char* packet);
+    void ProcessEnterRoom(UINT32 client, UINT16 size, char* packet);
+    void ProcessLeaveRoom(UINT32 client, UINT16 size, char* packet);
+    void ProcessRoomChatMessage(UINT32 client, UINT16 size, char* packet);
+    void ReadRecord(UINT32 client);
+    void ProcessRedisResult(const RedisTask& task);
+    void StartMatch(Room& room);
+    void CancelRoomMatch(int room);
+    void SaveMatch(const std::string& id, const std::string& winner);
+    void ClearConnectionInfo(INT32 client);
+    UserManager users_;
+    RoomManager rooms_;
+    RedisManager redis_;
+    UINT64 nextSession_ = 0;
+    std::unordered_map<std::string, Match> matches_;
+    std::vector<std::vector<char>> buffers_;
+    std::vector<bool> invalidStream_;
+    std::atomic<bool> running_ = false;
+    std::thread processThread_;
+    std::mutex queueMutex_;
+    std::deque<Event> events_;
+};
