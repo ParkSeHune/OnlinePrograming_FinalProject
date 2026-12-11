@@ -1,3 +1,13 @@
+# Track only the Unity project inputs and repository files at the root.
+/*
+!/.gitignore
+!/README.md
+!/Assets/
+!/Packages/
+!/ProjectSettings/
+
+# Unity-generated files inside the allowed directories are still excluded below.
+
 # This .gitignore file should be placed at the root of your Unity project directory
 #
 # Get latest from https://github.com/github/gitignore/blob/main/Unity.gitignore
