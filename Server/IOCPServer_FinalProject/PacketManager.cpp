@@ -78,6 +78,8 @@ void PacketManager::ProcessPacket()
         for (const auto& event : events) ProcessEvent(event);
         RedisTask response;
         while (redis_.TakeResponseTask(response)) ProcessRedisResult(response);
+        PairWaitingPlayers();
+        plaza_.Tick(SendPacketFunc);
         if (events.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
@@ -120,6 +122,21 @@ void PacketManager::ProcessBytes(UINT32 client, const std::vector<char>& bytes)
         case PACKET_ID::MY_RECORD_REQUEST:
             if (header.PacketLength == sizeof(header)) ReadRecord(client);
             break;
+        case PACKET_ID::PLAZA_ENTER_REQUEST:
+            if (header.PacketLength == sizeof(header)) EnterPlaza(client);
+            break;
+        case PACKET_ID::PLAZA_INPUT:
+            if (header.PacketLength == sizeof(PLAZA_INPUT_PACKET)) {
+                PLAZA_INPUT_PACKET input;
+                memcpy(&input, data, sizeof(input));
+                plaza_.Input(client, input);
+            }
+            break;
+        case PACKET_ID::QUEUE_JOIN:
+        case PACKET_ID::QUEUE_CANCEL:
+            if (header.PacketLength == sizeof(header))
+                SetWaiting(client, header.PacketId == static_cast<UINT16>(PACKET_ID::QUEUE_JOIN));
+            break;
         }
         offset += header.PacketLength;
     }
@@ -128,10 +145,12 @@ void PacketManager::ProcessBytes(UINT32 client, const std::vector<char>& bytes)
 
 void PacketManager::ClearConnectionInfo(INT32 client)
 {
+    plaza_.Leave(client);
     auto user = users_.GetUserByConnIdx(client);
     if (user->GetDomainState() == User::DOMAIN_STATE::ROOM) {
-        CancelRoomMatch(user->GetCurrentRoom());
-        rooms_.LeaveUser(user->GetCurrentRoom(), user);
+        const int room = user->GetCurrentRoom();
+        rooms_.LeaveUser(room, user);
+        LeaveMatch(room, client);
     }
     if (user->GetDomainState() != User::DOMAIN_STATE::NONE) users_.DeleteUserInfo(user);
     else user->Clear();
@@ -179,33 +198,111 @@ void PacketManager::ReadRecord(UINT32 client)
     redis_.PushTask(std::move(task));
 }
 
-void PacketManager::StartMatch(Room& room)
+void PacketManager::EnterPlaza(UINT32 client)
 {
-    if (room.GetCurrentUserCount() != 2) return;
+    auto user = users_.GetUserByConnIdx(client);
+    auto response = MakePacket<PLAZA_ENTER_RESPONSE_PACKET>(PACKET_ID::PLAZA_ENTER_RESPONSE);
+    if (user->GetDomainState() != User::DOMAIN_STATE::LOGIN)
+        response.Result = static_cast<UINT16>(ERROR_CODE::ENTER_ROOM_INVALID_USER_STATUS);
+    else if (!plaza_.Enter(client, user->GetUserId()))
+        response.Result = static_cast<UINT16>(ERROR_CODE::ENTER_ROOM_FULL_USER);
+    SendPacketFunc(client, sizeof(response), reinterpret_cast<char*>(&response));
+}
+
+void PacketManager::SetWaiting(UINT32 client, bool waiting)
+{
+    auto response = MakePacket<QUEUE_STATE_PACKET>(PACKET_ID::QUEUE_STATE);
+    if (!plaza_.Contains(client))
+        response.Result = static_cast<UINT16>(ERROR_CODE::ENTER_ROOM_INVALID_USER_STATUS);
+    else
+        plaza_.SetWaiting(client, waiting);
+    response.Queued = plaza_.Waiting(client);
+    SendPacketFunc(client, sizeof(response), reinterpret_cast<char*>(&response));
+}
+
+void PacketManager::PairWaitingPlayers()
+{
+    UINT32 first, second;
+    if (!plaza_.NextPair(first, second)) return;
+    for (UINT i = 0; i < rooms_.GetMaxRoomCount(); ++i) {
+        auto room = rooms_.GetRoomByNumber(i);
+        if (room->GetCurrentUserCount() != 0) continue;
+        auto left = users_.GetUserByConnIdx(first);
+        auto right = users_.GetUserByConnIdx(second);
+        if (room->EnterUser(left) != 0) return;
+        if (room->EnterUser(right) != 0 || !StartMatch(*room, true)) {
+            room->LeaveUser(left);
+            room->LeaveUser(right);
+            return;
+        }
+        plaza_.Leave(first);
+        plaza_.Leave(second);
+        if (!plaza_.NextPair(first, second)) return;
+    }
+}
+
+bool PacketManager::StartMatch(Room& room, bool automatic)
+{
+    if (room.GetCurrentUserCount() != 2) return false;
     GUID guid;
-    if (FAILED(CoCreateGuid(&guid))) return;
+    if (FAILED(CoCreateGuid(&guid))) return false;
     wchar_t text[39]{};
     StringFromGUID2(guid, text, 39);
     std::string id(36, 0);
     for (size_t i = 0; i < id.size(); ++i) id[i] = static_cast<char>(text[i+1]);
-    Match match{room.GetRoomNumber()};
+    Match match{room.GetRoomNumber(), automatic};
     size_t index = 0;
     for (auto user : room.Players())
         match.players[index++] = {static_cast<UINT32>(user->GetNetConnIdx()), user->GetLoginRequestId(), user->GetUserId()};
-    matches_.emplace(id, match);
+    if (!matches_.emplace(id, match).second) return false;
     auto packet = MakePacket<MATCH_STARTED_PACKET>(PACKET_ID::MATCH_STARTED);
     id.copy(packet.MatchId, sizeof(packet.MatchId) - 1);
-    for (const auto& player : match.players)
+    for (UINT8 side = 0; side < 2; ++side) {
+        const auto& player = match.players[side];
+        if (automatic) {
+            auto info = MakePacket<MATCH_ASSIGNMENT_PACKET>(PACKET_ID::MATCH_ASSIGNMENT);
+            info.RoomNumber = match.room;
+            info.Side = side;
+            match.players[1 - side].id.copy(info.OpponentId, MAX_USER_ID_LEN);
+            SendPacketFunc(player.client, sizeof(info), reinterpret_cast<char*>(&info));
+        }
         SendPacketFunc(player.client, sizeof(packet), reinterpret_cast<char*>(&packet));
+    }
     printf("Match %s: %s vs %s\n", id.c_str(), match.players[0].id.c_str(), match.players[1].id.c_str());
+    return true;
 }
 
-void PacketManager::CancelRoomMatch(int room)
+void PacketManager::ReturnToPlaza(Match& match, int disconnected)
 {
-    // A confirmed finish can still be committing after a player leaves.
-    std::erase_if(matches_, [room](const auto& entry) {
-        return entry.second.room == room && entry.second.winner.empty();
-    });
+    if (!match.automatic || match.room < 0) return;
+    for (const auto& slot : match.players) {
+        if (static_cast<int>(slot.client) == disconnected) continue;
+        auto user = users_.GetUserByConnIdx(slot.client);
+        if (user->GetLoginRequestId() != slot.session) continue;
+        if (user->GetCurrentRoom() == match.room) rooms_.LeaveUser(match.room, user);
+        EnterPlaza(slot.client);
+    }
+    // A late Redis response must never move a player out of a newer match.
+    match.room = -1;
+}
+
+void PacketManager::LeaveMatch(int room, int disconnected)
+{
+    for (auto it = matches_.begin(); it != matches_.end(); ++it) {
+        auto& match = it->second;
+        if (match.room != room) continue;
+        if (match.automatic && match.winner.empty()) {
+            auto packet = MakePacket<MATCH_STARTED_PACKET>(PACKET_ID::MATCH_CANCELLED);
+            it->first.copy(packet.MatchId, sizeof(packet.MatchId) - 1);
+            for (const auto& slot : match.players)
+                if (static_cast<int>(slot.client) != disconnected)
+                    SendPacketFunc(slot.client, sizeof(packet), reinterpret_cast<char*>(&packet));
+        }
+        ReturnToPlaza(match, disconnected);
+        if (match.winner.empty()) matches_.erase(it);
+        else match.room = -1; // Retain the confirmed result for saving or retry.
+        return;
+    }
 }
 
 void PacketManager::SaveMatch(const std::string& id, const std::string& winner)
@@ -246,6 +343,7 @@ void PacketManager::ProcessRedisResult(const RedisTask& task)
             if (users_.GetUserByConnIdx(slot.client)->GetLoginRequestId() == slot.session)
                 SendPacketFunc(slot.client, sizeof(packet), reinterpret_cast<char*>(&packet));
         if (task.result == ERROR_CODE::NONE) {
+            ReturnToPlaza(it->second);
             matches_.erase(it);
         } else {
             it->second.saving = false;
@@ -290,10 +388,15 @@ void PacketManager::ProcessEnterRoom(UINT32 clientIndex_, UINT16 packetSize_, ch
 	roomEnterResPacket.PacketId = (UINT16)PACKET_ID::ROOM_ENTER_RESPONSE;
 	roomEnterResPacket.PacketLength = sizeof(ROOM_ENTER_RESPONSE_PACKET);
 				
-	roomEnterResPacket.Result = rooms_.EnterUser(pRoomEnterReqPacket->RoomNumber, pReqUser);
+	roomEnterResPacket.Result = plaza_.Waiting(clientIndex_)
+        ? static_cast<INT16>(ERROR_CODE::ENTER_ROOM_INVALID_USER_STATUS)
+        : rooms_.EnterUser(pRoomEnterReqPacket->RoomNumber, pReqUser);
 
 	SendPacketFunc(clientIndex_, sizeof(ROOM_ENTER_RESPONSE_PACKET), (char*)&roomEnterResPacket);
-	if (roomEnterResPacket.Result == 0) StartMatch(*rooms_.GetRoomByNumber(pReqUser->GetCurrentRoom()));
+    if (roomEnterResPacket.Result == 0) {
+        plaza_.Leave(clientIndex_);
+        StartMatch(*rooms_.GetRoomByNumber(pReqUser->GetCurrentRoom()), false);
+    }
 }
 
 
@@ -313,9 +416,9 @@ void PacketManager::ProcessLeaveRoom(UINT32 clientIndex_, UINT16 packetSize_, ch
 	auto reqUser = users_.GetUserByConnIdx(clientIndex_);
 	auto roomNum = reqUser->GetCurrentRoom();
 				
-	if (reqUser->GetDomainState() == User::DOMAIN_STATE::ROOM) CancelRoomMatch(roomNum);
 	roomLeaveResPacket.Result = rooms_.LeaveUser(roomNum, reqUser);
 	SendPacketFunc(clientIndex_, sizeof(ROOM_LEAVE_RESPONSE_PACKET), (char*)&roomLeaveResPacket);
+    if (roomLeaveResPacket.Result == 0) LeaveMatch(roomNum);
 }
 
 

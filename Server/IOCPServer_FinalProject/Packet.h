@@ -38,6 +38,15 @@ enum class  PACKET_ID : UINT16
     MY_RECORD_RESPONSE = 231,
     MATCH_STARTED = 232,
     MATCH_RESULT = 233,
+    PLAZA_ENTER_REQUEST = 240,
+    PLAZA_ENTER_RESPONSE = 241,
+    PLAZA_INPUT = 242,
+    PLAZA_SNAPSHOT = 243,
+    QUEUE_JOIN = 244,
+    QUEUE_CANCEL = 245,
+    QUEUE_STATE = 246,
+    MATCH_ASSIGNMENT = 247,
+    MATCH_CANCELLED = 248,
 };
 
 
@@ -132,6 +141,51 @@ struct MATCH_RESULT_PACKET : PACKET_HEADER
     char WinnerId[MAX_USER_ID_LEN + 1];
 };
 
+struct PLAZA_ENTER_RESPONSE_PACKET : PACKET_HEADER
+{
+    UINT16 Result;
+};
+
+struct PLAZA_INPUT_PACKET : PACKET_HEADER
+{
+    INT8 Horizontal;
+    INT8 Vertical;
+};
+
+struct PLAZA_PLAYER
+{
+    char UserId[MAX_USER_ID_LEN + 1];
+    INT16 X;
+    INT16 Y;
+    UINT8 Queued;
+};
+
+// Only the first Count players are transmitted.
+constexpr int MAX_PLAZA_PLAYERS = 20;
+struct PLAZA_SNAPSHOT_PACKET : PACKET_HEADER
+{
+    UINT8 Count;
+    PLAZA_PLAYER Players[MAX_PLAZA_PLAYERS];
+};
+
+struct QUEUE_STATE_PACKET : PACKET_HEADER
+{
+    UINT16 Result;
+    UINT8 Queued;
+};
+
+struct MATCH_ASSIGNMENT_PACKET : PACKET_HEADER
+{
+    INT32 RoomNumber;
+    UINT8 Side;
+    char OpponentId[MAX_USER_ID_LEN + 1];
+};
+
+static_assert(sizeof(PLAZA_PLAYER) == 38);
+static_assert(sizeof(PLAZA_INPUT_PACKET) == 7);
+static_assert(sizeof(PLAZA_SNAPSHOT_PACKET) == 6 + MAX_PLAZA_PLAYERS * 38);
+static_assert(sizeof(QUEUE_STATE_PACKET) == 8);
+static_assert(sizeof(MATCH_ASSIGNMENT_PACKET) == 43);
 static_assert(sizeof(MY_RECORD_RESPONSE_PACKET) == 15);
 static_assert(sizeof(MATCH_STARTED_PACKET) == 42);
 static_assert(sizeof(MATCH_RESULT_PACKET) == 77);

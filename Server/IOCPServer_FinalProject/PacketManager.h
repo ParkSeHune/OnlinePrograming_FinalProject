@@ -1,5 +1,6 @@
 #pragma once
 #include "RoomManager.h"
+#include "Plaza.h"
 #include "RedisManager.h"
 #include <atomic>
 #include <array>
@@ -28,6 +29,7 @@ private:
     struct PlayerSlot { UINT32 client; UINT64 session; std::string id; };
     struct Match {
         int room;
+        bool automatic;
         std::array<PlayerSlot,2> players;
         std::string winner;
         bool saving = false;
@@ -42,12 +44,17 @@ private:
     void ProcessRoomChatMessage(UINT32 client, UINT16 size, char* packet);
     void ReadRecord(UINT32 client);
     void ProcessRedisResult(const RedisTask& task);
-    void StartMatch(Room& room);
-    void CancelRoomMatch(int room);
+    void EnterPlaza(UINT32 client);
+    void SetWaiting(UINT32 client, bool waiting);
+    void PairWaitingPlayers();
+    bool StartMatch(Room& room, bool automatic);
+    void LeaveMatch(int room, int disconnected = -1);
+    void ReturnToPlaza(Match& match, int disconnected = -1);
     void SaveMatch(const std::string& id, const std::string& winner);
     void ClearConnectionInfo(INT32 client);
     UserManager users_;
     RoomManager rooms_;
+    Plaza plaza_;
     RedisManager redis_;
     UINT64 nextSession_ = 0;
     std::unordered_map<std::string, Match> matches_;

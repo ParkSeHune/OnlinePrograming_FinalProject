@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <mutex>
 #include <queue>
+#include <vector>
+#include <memory>
 #include <atomic>
 
 
@@ -52,6 +54,11 @@ public:
 
 	void Close(bool bIsForce = false)
 	{
+        std::lock_guard lock(mSendLock);
+        if (!IsConnectd()) return;
+        // The IOCP completion still owns the active buffer after closesocket.
+        activeSend_ = nullptr;
+        pending_ = {};
 		struct linger stLinger = { 0, 0 };	// SO_DONTLINGER로 설정
 
 	// bIsForce가 true이면 SO_LINGER, timeout = 0으로 설정하여 강제 종료 시킨다. 주의 : 데이터 손실이 있을수 있음 
@@ -66,11 +73,11 @@ public:
 		//소켓 옵션을 설정한다.
 		setsockopt(mSocket, SOL_SOCKET, SO_LINGER, (char*)&stLinger, sizeof(stLinger));
 				
-		mIsConnect = 0;
 		mLatestClosedTimeSec = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 		//소켓 연결을 종료 시킨다.
 		closesocket(mSocket);		
 		mSocket = INVALID_SOCKET;
+        mIsConnect = 0;
 	}
 
 	void Clear()
@@ -113,7 +120,7 @@ public:
 		return true;
 	}
 
-	bool AcceptCompletion()
+	bool AcceptCompletion(SOCKET listener)
 	{
 		printf_s("AcceptCompletion : SessionIndex(%d)\n", mIndex);
 
@@ -121,6 +128,12 @@ public:
 		{
 			return false;
 		}
+
+        int noDelay = 1;
+        if (setsockopt(mSocket, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT,
+                reinterpret_cast<const char*>(&listener), sizeof(listener)) != 0 ||
+            setsockopt(mSocket, IPPROTO_TCP, TCP_NODELAY,
+                reinterpret_cast<const char*>(&noDelay), sizeof(noDelay)) != 0) return false;
 
 		//AcceptEx 는 접속한 주소를 mAcceptBuf 에 써 두므로 GetAcceptExSockaddrs 로 꺼낸다.
 		SOCKADDR* pLocalAddr = nullptr;
@@ -181,95 +194,65 @@ public:
 		return true;
 	}
 
-	// 1개의 스레드에서만 호출해야 한다!
-	bool SendMsg(const UINT32 dataSize_, char* pMsg_)
-	{	
-		auto sendOverlappedEx = new stOverlappedEx;
-		ZeroMemory(sendOverlappedEx, sizeof(stOverlappedEx));
-		sendOverlappedEx->m_wsaBuf.len = dataSize_;
-		sendOverlappedEx->m_wsaBuf.buf = new char[dataSize_];
-		CopyMemory(sendOverlappedEx->m_wsaBuf.buf, pMsg_, dataSize_);
-		sendOverlappedEx->m_eOperation = IOOperation::SEND;
-		
-		std::lock_guard<std::mutex> guard(mSendLock);
+    bool SendMsg(UINT32 size, char* data)
+    {
+        std::lock_guard lock(mSendLock);
+        if (!IsConnectd()) return false;
+        if (pending_.size() >= 128) {
+            // A stalled peer must not retain an unlimited history of positions.
+            shutdown(mSocket, SD_BOTH);
+            return false;
+        }
+        pending_.emplace(data, data + size);
+        if (!activeSend_) StartSend();
+        return true;
+    }
 
-		mSendDataqueue.push(sendOverlappedEx);
-
-		if (mSendDataqueue.size() == 1)
-		{
-			SendIO();
-		}
-		
-		return true;
-	}	
-
-	void SendCompleted(const UINT32 dataSize_)
-	{		
-		printf("[송신 완료] bytes : %d\n", dataSize_);
-
-		std::lock_guard<std::mutex> guard(mSendLock);
-
-		delete[] mSendDataqueue.front()->m_wsaBuf.buf;
-		delete mSendDataqueue.front();
-
-		mSendDataqueue.pop();
-
-		if (mSendDataqueue.empty() == false)
-		{
-			SendIO();
-		}
-	}
-
+    void SendCompleted(stOverlappedEx* operation, DWORD transferred)
+    {
+        std::unique_ptr<SendBuffer> completed(static_cast<SendBuffer*>(operation));
+        std::lock_guard lock(mSendLock);
+        if (completed.get() != activeSend_) return;
+        activeSend_ = nullptr;
+        if (!transferred) {
+            shutdown(mSocket, SD_BOTH);
+            return;
+        }
+        if (transferred < completed->m_wsaBuf.len) {
+            completed->m_wsaBuf.buf += transferred;
+            completed->m_wsaBuf.len -= transferred;
+            Submit(completed.release());
+        } else if (!pending_.empty()) {
+            StartSend();
+        }
+    }
 
 private:
-	bool SendIO()
-	{
-		auto sendOverlappedEx = mSendDataqueue.front();
+    struct SendBuffer : stOverlappedEx {
+        std::vector<char> bytes;
+    };
 
-		DWORD dwRecvNumBytes = 0;
-		int nRet = WSASend(mSocket,
-			&(sendOverlappedEx->m_wsaBuf),
-			1,
-			&dwRecvNumBytes,
-			0,
-			(LPWSAOVERLAPPED)sendOverlappedEx,
-			NULL);
+    void StartSend()
+    {
+        auto next = new SendBuffer{};
+        next->bytes = std::move(pending_.front());
+        pending_.pop();
+        next->m_eOperation = IOOperation::SEND;
+        next->m_wsaBuf = {static_cast<ULONG>(next->bytes.size()), next->bytes.data()};
+        Submit(next);
+    }
 
-		//socket_error이면 client socket이 끊어진걸로 처리한다.
-		if (nRet == SOCKET_ERROR && (WSAGetLastError() != ERROR_IO_PENDING))
-		{
-			printf("[에러] WSASend()함수 실패 : %d\n", WSAGetLastError());
-			return false;
-		}
-
-		return true;
-	}
-
-	bool SetSocketOption()
-	{
-		/*if (SOCKET_ERROR == setsockopt(mSock, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, (char*)GIocpManager->GetListenSocket(), sizeof(SOCKET)))
-		{
-			printf_s("[DEBUG] SO_UPDATE_ACCEPT_CONTEXT error: %d\n", GetLastError());
-			return false;
-		}*/
-
-		int opt = 1;
-		if (SOCKET_ERROR == setsockopt(mSocket, IPPROTO_TCP, TCP_NODELAY, (const char*)&opt, sizeof(int)))
-		{
-			printf_s("[DEBUG] TCP_NODELAY error: %d\n", GetLastError());
-			return false;
-		}
-
-		opt = 0;
-		if (SOCKET_ERROR == setsockopt(mSocket, SOL_SOCKET, SO_RCVBUF, (const char*)&opt, sizeof(int)))
-		{
-			printf_s("[DEBUG] SO_RCVBUF change error: %d\n", GetLastError());
-			return false;
-		}
-
-		return true;
-	}
-
+    void Submit(SendBuffer* next)
+    {
+        next->m_wsaOverlapped = {};
+        activeSend_ = next;
+        if (WSASend(mSocket, &next->m_wsaBuf, 1, nullptr, 0, &next->m_wsaOverlapped, nullptr)
+                == SOCKET_ERROR && WSAGetLastError() != WSA_IO_PENDING) {
+            delete activeSend_;
+            activeSend_ = nullptr;
+            shutdown(mSocket, SD_BOTH);
+        }
+    }
 
 	INT32 mIndex = 0;
 	HANDLE mIOCPHandle = INVALID_HANDLE_VALUE;
@@ -286,7 +269,8 @@ private:
 	char			mRecvBuf[MAX_SOCK_RECVBUF]; //데이터 버퍼
 
 	std::mutex mSendLock;
-	std::queue<stOverlappedEx*> mSendDataqueue;
+    std::queue<std::vector<char>> pending_;
+    SendBuffer* activeSend_ = nullptr;
 
 	
 };

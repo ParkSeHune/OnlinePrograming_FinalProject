@@ -1,0 +1,262 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using UnityEngine;
+using UnityEngine.UIElements;
+using static PlazaConnection;
+
+[RequireComponent(typeof(UIDocument))]
+public sealed class PlazaClient : MonoBehaviour
+{
+    VisualElement root, login, hud, arena, players;
+    Button connect, match;
+    TextField address, account, password;
+    readonly Dictionary<string, PlazaAvatar> avatars = new();
+    readonly HashSet<string> visible = new();
+    readonly List<string> removed = new();
+    PlazaConnection link;
+    string myId, opponent, currentMatch;
+    bool inPlaza, waiting;
+    int side;
+    Vector2Int lastDirection;
+    float refreshAt;
+    Font font;
+
+    void Start()
+    {
+        root = GetComponent<UIDocument>().rootVisualElement;
+        font = Font.CreateDynamicFontFromOSFont(new[] { "Malgun Gothic", "Apple SD Gothic Neo", "Arial" }, 24);
+        root.style.unityFontDefinition = FontDefinition.FromFont(font);
+        root.Q<Label>("me").enableRichText = false;
+        root.Q<Label>("roster").enableRichText = false;
+        login = root.Q("login");
+        hud = root.Q("hud");
+        arena = root.Q("arena");
+        players = root.Q("players");
+        address = root.Q<TextField>("address");
+        account = root.Q<TextField>("account");
+        password = root.Q<TextField>("password");
+        password.isPasswordField = true;
+        connect = root.Q<Button>("connect");
+        connect.clicked += Login;
+        match = root.Q<Button>("match");
+        match.clicked += ToggleQueue;
+        root.Q<Button>("logout").clicked += () => Disconnect("");
+        root.Q<Button>("leave").clicked += () => Send(215);
+        root.Q("field").generateVisualContent += PlazaArt.DrawCourt;
+        account.Focus();
+    }
+
+    void Label(string name, string message) => root.Q<Label>(name).text = message;
+
+    async void Login()
+    {
+        if (link != null) return;
+        string[] endpoint = address.value.Trim().Split(':');
+        int port = 11021;
+        if (endpoint[0].Length == 0 || endpoint.Length > 2 ||
+            (endpoint.Length == 2 && (!int.TryParse(endpoint[1], out port) || port < 1 || port > 65535)))
+        {
+            Label("error", "서버 주소와 포트를 확인해 주세요.");
+            return;
+        }
+        myId = account.value.Trim();
+        byte[] id = Encoding.UTF8.GetBytes(myId);
+        byte[] pw = Encoding.UTF8.GetBytes(password.value);
+        if (id.Length == 0 || id.Length > 32 || pw.Length > 32 || pw.Length == 0)
+        {
+            Label("error", "아이디와 비밀번호는 각각 1~32바이트입니다.");
+            return;
+        }
+        var body = new byte[66];
+        id.CopyTo(body, 0);
+        pw.CopyTo(body, 33);
+        connect.SetEnabled(false);
+        Label("error", "접속 중…");
+        var connection = link = new PlazaConnection();
+        try
+        {
+            await connection.Connect(endpoint[0], port);
+            if (connection == link) Send(201, body);
+        }
+        catch (Exception)
+        {
+            if (connection == link) Disconnect("서버 주소와 실행 상태를 확인해 주세요.");
+        }
+    }
+
+    void Send(ushort id, params byte[] data)
+    {
+        try { link?.Send(id, data); }
+        catch (IOException) { Disconnect("서버 연결이 끊겼습니다."); }
+    }
+
+    void ToggleQueue()
+    {
+        if (!inPlaza) return;
+        match.SetEnabled(false);
+        Send((ushort)(waiting ? 245 : 244));
+    }
+
+    void Update()
+    {
+        if (link == null) return;
+        try { link.Poll(Receive); }
+        catch (Exception e) when (e is IOException || e is System.Net.Sockets.SocketException || e is InvalidDataException)
+        {
+            Disconnect("서버 연결이 끊겼습니다.");
+            return;
+        }
+        if (!inPlaza) return;
+        foreach (var avatar in avatars.Values) avatar.Advance();
+        Vector2Int direction = Vector2Int.zero;
+        if (Application.isFocused)
+        {
+            if (Input.GetKey(KeyCode.LeftArrow) || Input.GetKey(KeyCode.A)) direction.x--;
+            if (Input.GetKey(KeyCode.RightArrow) || Input.GetKey(KeyCode.D)) direction.x++;
+            if (Input.GetKey(KeyCode.UpArrow) || Input.GetKey(KeyCode.W)) direction.y++;
+            if (Input.GetKey(KeyCode.DownArrow) || Input.GetKey(KeyCode.S)) direction.y--;
+        }
+        Move(direction);
+    }
+
+    void Move(Vector2Int direction)
+    {
+        if (!inPlaza || (direction == lastDirection && (direction == Vector2Int.zero || Time.unscaledTime < refreshAt))) return;
+        lastDirection = direction;
+        refreshAt = Time.unscaledTime + 0.1f;
+        Send(242, unchecked((byte)direction.x), unchecked((byte)direction.y));
+    }
+
+    void Receive(ushort id, byte[] body)
+    {
+        int length = body.Length;
+        switch (id)
+        {
+            case 202 when length == 2:
+                ushort code = BitConverter.ToUInt16(body, 0);
+                if (code != 0)
+                {
+                    Disconnect(code == 31 ? "이미 접속 중인 계정입니다." : code == 33 ?
+                        "아이디와 비밀번호를 확인해 주세요." : "로그인 서버에 연결할 수 없습니다.");
+                    return;
+                }
+                password.value = "";
+                Label("me", myId);
+                Label("status", "");
+                Send(240);
+                Send(230);
+                break;
+            case 231 when length == 10:
+                Label("stats", BitConverter.ToUInt16(body, 0) == 0
+                    ? $"{BitConverter.ToUInt32(body, 2)}승  {BitConverter.ToUInt32(body, 6)}패" : "전적 조회 실패");
+                break;
+            case 241 when length == 2:
+                if (BitConverter.ToUInt16(body, 0) != 0) { Disconnect("광장에 입장할 수 없습니다."); return; }
+                if (inPlaza) return;
+                currentMatch = null;
+                lastDirection = Vector2Int.zero;
+                inPlaza = true;
+                login.style.display = arena.style.display = DisplayStyle.None;
+                hud.style.display = DisplayStyle.Flex;
+                SetWaiting(false);
+                break;
+            case 243 when inPlaza && length >= 1 && length == 1 + 38 * body[0]:
+                Snapshot(body);
+                break;
+            case 246 when inPlaza && length == 3:
+                SetWaiting(body[2] != 0);
+                Label("status", BitConverter.ToUInt16(body, 0) != 0 ? "매칭 신청을 확인해 주세요." :
+                    waiting ? "상대를 찾고 있어요…" : "매칭을 취소했어요.");
+                break;
+            case 247 when length == 38:
+                side = body[4];
+                opponent = ReadString(body, 5);
+                Label("room", $"경기장 {BitConverter.ToInt32(body, 0) + 1}    /    내 위치  {(side == 0 ? "왼쪽" : "오른쪽")}");
+                break;
+            case 232 when length == 37:
+                currentMatch = ReadString(body, 0, 37);
+                ClearField();
+                arena.style.display = DisplayStyle.Flex;
+                Label("roster", side == 0 ? $"{myId}   vs   {opponent}" : $"{opponent}   vs   {myId}");
+                Label("matchId", currentMatch);
+                Label("result", "경기 시작 · 서버의 결과 판정을 기다리고 있어요.");
+                break;
+            case 248 when length == 37:
+                if (ReadString(body, 0, 37) == currentMatch) Label("status", "경기 취소 · 전적 변동 없음");
+                break;
+            case 233 when length == 72:
+                if (BitConverter.ToUInt16(body, 0) == 0)
+                {
+                    if (ReadString(body, 2, 37) == currentMatch)
+                        Label("status", ReadString(body, 39) == myId ? "승리!" : "패배");
+                    Send(230);
+                }
+                else if (ReadString(body, 2, 37) == currentMatch)
+                    Label("result", "전적 저장 실패 · 서버 재시도를 기다리고 있어요.");
+                break;
+        }
+    }
+
+    void Snapshot(byte[] body)
+    {
+        visible.Clear();
+        for (int offset = 1; offset < body.Length; offset += 38)
+        {
+            string id = ReadString(body, offset);
+            visible.Add(id);
+            var position = new Vector2(640 + BitConverter.ToInt16(body, offset + 33),
+                382 - BitConverter.ToInt16(body, offset + 35) * 0.88f);
+            if (!avatars.TryGetValue(id, out var avatar))
+            {
+                avatar = new PlazaAvatar(id, id == myId, position);
+                avatars.Add(id, avatar);
+                players.Add(avatar);
+            }
+            avatar.SetTarget(position, body[offset + 37] != 0);
+        }
+        removed.Clear();
+        foreach (string id in avatars.Keys)
+            if (!visible.Contains(id)) removed.Add(id);
+        foreach (string id in removed)
+        {
+            avatars[id].RemoveFromHierarchy();
+            avatars.Remove(id);
+        }
+        Label("online", $"접속  {avatars.Count}명");
+    }
+
+    void SetWaiting(bool value)
+    {
+        waiting = value;
+        match.text = waiting ? "매칭 취소" : "1 대 1  매칭";
+        match.SetEnabled(true);
+    }
+
+    void ClearField()
+    {
+        inPlaza = false;
+        players.Clear();
+        avatars.Clear();
+        hud.style.display = DisplayStyle.None;
+    }
+
+    void Disconnect(string message)
+    {
+        link?.Dispose();
+        link = null;
+        ClearField();
+        arena.style.display = DisplayStyle.None;
+        login.style.display = DisplayStyle.Flex;
+        connect.SetEnabled(true);
+        Label("error", message);
+    }
+
+    void OnDestroy()
+    {
+        link?.Dispose();
+        link = null;
+        if (font) Destroy(font);
+    }
+}

@@ -19,7 +19,7 @@ int main(int argc, char** argv)
         return 2;
     }
     ChatServer server;
-    if (!server.Init(4) || !server.BindandListen(gamePort) || !server.Run(20, redisPort))
+    if (!server.Init(4) || !server.BindandListen(gamePort) || !server.Run(MAX_PLAZA_PLAYERS, redisPort))
         return 1;
 
     std::cout << "Commands: finish <match-id> <winner-id>, quit\n" << std::flush;

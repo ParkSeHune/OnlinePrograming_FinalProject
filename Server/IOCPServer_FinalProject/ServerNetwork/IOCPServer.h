@@ -264,6 +264,11 @@ private:
 			}
 
 			auto pOverlappedEx = (stOverlappedEx*)lpOverlapped;
+            if (pOverlappedEx->m_eOperation == IOOperation::SEND)
+            {
+                pClientInfo->SendCompleted(pOverlappedEx, bSuccess ? dwIoSize : 0);
+                continue;
+            }
 
 			//AcceptEx 가 실패/취소된 경우 : 리슨 소켓의 CompletionKey 는 0 이므로 pClientInfo 가 NULL 이다.
 			//SessionIndex 로 세션을 찾아 정리한다. (서버 종료 시 리슨 소켓을 닫으면 여기로 온다)
@@ -286,7 +291,7 @@ private:
 			if (IOOperation::ACCEPT == pOverlappedEx->m_eOperation)
 			{
 				pClientInfo = GetClientInfo(pOverlappedEx->SessionIndex);
-				if (pClientInfo->AcceptCompletion())
+				if (pClientInfo->AcceptCompletion(mListenSocket))
 				{
 					//클라이언트 갯수 증가
 					++mClientCnt;		
@@ -304,12 +309,7 @@ private:
 			{
 				OnReceive(pClientInfo->GetIndex(), dwIoSize, pClientInfo->RecvBuffer());
 				
-				pClientInfo->BindRecv();
-			}
-			//Overlapped I/O Send작업 결과 뒤 처리
-			else if (IOOperation::SEND == pOverlappedEx->m_eOperation)
-			{
-				pClientInfo->SendCompleted(dwIoSize);
+                if (!pClientInfo->BindRecv()) CloseSocket(pClientInfo, true);
 			}
 			//예외 상황
 			else

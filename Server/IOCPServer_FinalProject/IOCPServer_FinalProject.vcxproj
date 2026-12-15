@@ -166,6 +166,7 @@
     <ClInclude Include="ErrorCode.h" />
     <ClInclude Include="Packet.h" />
     <ClInclude Include="PacketManager.h" />
+    <ClInclude Include="Plaza.h" />
     <ClInclude Include="RedisManager.h" />
     <ClInclude Include="RedisTaskDefine.h" />
     <ClInclude Include="Room.h" />

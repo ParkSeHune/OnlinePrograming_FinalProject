@@ -1,0 +1,46 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements">
+    <Style src="Plaza.uss" />
+    <ui:VisualElement name="screen">
+        <ui:VisualElement name="board">
+            <ui:VisualElement name="field" picking-mode="Ignore" />
+            <ui:VisualElement name="players" picking-mode="Ignore" />
+            <ui:VisualElement name="hud">
+                <ui:VisualElement class="bar">
+                    <ui:Label text="VOLLEY   /   광장" class="brand" />
+                    <ui:Label name="online" />
+                    <ui:VisualElement class="space" />
+                    <ui:Label name="me" class="bold" />
+                    <ui:Label name="stats" />
+                    <ui:Button name="logout" text="로그아웃" class="secondary" />
+                </ui:VisualElement>
+                <ui:VisualElement class="space" />
+                <ui:VisualElement class="bar bottom">
+                    <ui:Label name="move" text="W A S D   또는   방향키로 이동" />
+                    <ui:VisualElement class="space" />
+                    <ui:Label name="status" />
+                    <ui:Button name="match" text="1 대 1  매칭" />
+                </ui:VisualElement>
+            </ui:VisualElement>
+            <ui:VisualElement name="login" class="overlay">
+                <ui:VisualElement class="card">
+                    <ui:Label text="VOLLEY   /   ONLINE" class="brand" />
+                    <ui:Label text="광장 입장" class="title" />
+                    <ui:TextField name="address" label="서버 주소" value="127.0.0.1:11021" />
+                    <ui:TextField name="account" label="아이디" />
+                    <ui:TextField name="password" label="비밀번호" password="true" />
+                    <ui:Label name="error" />
+                    <ui:Button name="connect" text="로그인" />
+                </ui:VisualElement>
+            </ui:VisualElement>
+            <ui:VisualElement name="arena" class="overlay">
+                <ui:VisualElement class="card">
+                    <ui:Label name="room" class="brand" />
+                    <ui:Label name="roster" class="title" />
+                    <ui:Label name="matchId" selectable="true" />
+                    <ui:Label name="result" />
+                    <ui:Button name="leave" text="경기 나가기" />
+                </ui:VisualElement>
+            </ui:VisualElement>
+        </ui:VisualElement>
+    </ui:VisualElement>
+</ui:UXML>

@@ -29,6 +29,7 @@
     <ClInclude Include="ErrorCode.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="Packet.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="PacketManager.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="Plaza.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="RedisManager.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="RedisTaskDefine.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="Room.h"><Filter>Header Files</Filter></ClInclude>
