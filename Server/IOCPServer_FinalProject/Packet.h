@@ -62,6 +62,8 @@ enum class  PACKET_ID : UINT16
     VOLLEYBALL_READY = 260,
     VOLLEYBALL_INPUT = 261,
     VOLLEYBALL_STATE = 262,
+    REMATCH_REQUEST = 263,
+    REMATCH_STATUS = 264,
 };
 
 
@@ -251,9 +253,15 @@ struct VOLLEYBALL_STATE_PACKET : VOLLEYBALL_READY_PACKET
     volley::State State;
 };
 
+struct REMATCH_STATUS_PACKET : VOLLEYBALL_READY_PACKET
+{
+    UINT8 ReadyMask; // bit 0 = left, bit 1 = right
+};
+static_assert(sizeof(REMATCH_STATUS_PACKET) == 5 + 39);
+
 static_assert(sizeof(VOLLEYBALL_READY_PACKET) == 5 + 38);
 static_assert(sizeof(VOLLEYBALL_INPUT_PACKET) == 5 + 45);
-static_assert(sizeof(VOLLEYBALL_STATE_PACKET) == 5 + 102);
+static_assert(sizeof(VOLLEYBALL_STATE_PACKET) == 5 + 104);
 static_assert(sizeof(ROOM_CHAT_REQUEST_PACKET) == 262);
 static_assert(sizeof(ROOM_CHAT_RESPONSE_PACKET) == 7);
 static_assert(sizeof(ROOM_CHAT_NOTIFY_PACKET) == 295);

@@ -4,6 +4,7 @@
 #include "RedisManager.h"
 #include <atomic>
 #include <array>
+#include <chrono>
 #include <deque>
 #include <map>
 #include <optional>
@@ -34,7 +35,9 @@ private:
         bool fromPlaza;
         std::array<PlayerSlot, ROOM_CAPACITY> players;
         std::string winner;
-        bool saving = false;
+        bool saving = false, saved = false;
+        UINT8 rematchMask = 0;
+        std::chrono::steady_clock::time_point rematchUntil{};
         std::optional<volley::Game> game;
     };
     void Queue(Event event);
@@ -58,6 +61,7 @@ private:
     void PairWaitingPlayers();
     bool StartMatch(Room& room, bool fromPlaza);
     void ProcessVolleyball(UINT32 client, const PACKET_HEADER& header, const char* data);
+    void RequestRematch(const std::string& id, Match& match, int side);
     void TickVolleyball();
     void SendVolleyballState(const std::string& id, const Match& match);
     void LeaveMatch(int room, int disconnected = -1);

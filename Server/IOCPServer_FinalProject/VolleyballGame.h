@@ -4,10 +4,10 @@
 #include <random>
 
 namespace volley {
-constexpr std::uint8_t Version = 1;
+constexpr std::uint8_t Version = 2;
 constexpr int TickRate = 60;
 constexpr int StateRate = 20;
-constexpr int WinningScore = 3;
+constexpr int PointsPerSet = 3, SetsToWin = 2;
 static_assert(TickRate % StateRate == 0);
 
 enum class Phase : std::uint8_t { Waiting, Countdown, Rally, PointPause, Finished };
@@ -22,7 +22,7 @@ struct Vec3 {
     float Dot(Vec3 b) const { return x*b.x + y*b.y + z*b.z; }
 };
 
-// Bytes 38..101 of the Unity v1 state body (VolleyballProtocol.TryReadState).
+// Bytes 38..103 of the Unity v2 state body (VolleyballProtocol.TryReadState).
 #pragma pack(push, 1)
 struct State {
     std::uint32_t tick;
@@ -33,9 +33,10 @@ struct State {
     Hit hit;
     std::uint8_t hitterSide;
     Vec3 players[2], ball, velocity;
+    std::uint8_t sets[2];
 };
 #pragma pack(pop)
-static_assert(sizeof(Vec3) == 12 && sizeof(State) == 64);
+static_assert(sizeof(Vec3) == 12 && sizeof(State) == 66 && offsetof(State, sets) == 64);
 static_assert(offsetof(State, remainingMs) == 5 && offsetof(State, rally) == 10);
 static_assert(offsetof(State, players) == 16 && offsetof(State, velocity) == 52);
 

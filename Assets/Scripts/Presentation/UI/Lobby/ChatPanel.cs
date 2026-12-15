@@ -17,7 +17,7 @@ public sealed class ChatPanel : MonoBehaviour
     int unread, lastInputFrame = -1;
     bool room;
     string myId;
-    public bool Typing => input.isFocused || lastInputFrame == Time.frameCount;
+    public bool Typing => (input.isActiveAndEnabled && input.isFocused) || lastInputFrame == Time.frameCount;
 
     public void Bind(Action<ushort,byte[]> transmit)
     {

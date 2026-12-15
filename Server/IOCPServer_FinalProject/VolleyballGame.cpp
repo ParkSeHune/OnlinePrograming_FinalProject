@@ -12,7 +12,7 @@ constexpr float BallRadius = .26f, PlayerRadius = .43f;
 constexpr float Gravity = 12.5f, RunSpeed = 5.8f, JumpSpeed = 6.2f;
 constexpr float Step = 1.f / TickRate;
 constexpr int Substeps = 3;
-constexpr int CountdownTicks = 120, PointPauseTicks = 75;
+constexpr int CountdownTicks = 120, PointPauseTicks = 75, SetPauseTicks = 150;
 constexpr int InputTimeout = TickRate / 4;
 constexpr int ReadyTimeout = 15 * TickRate;
 
@@ -71,6 +71,8 @@ void Game::ResetPositions()
 
 void Game::BeginRally()
 {
+    if (state_.score[0] == PointsPerSet || state_.score[1] == PointsPerSet)
+        state_.score[0] = state_.score[1] = 0;
     ++state_.rally;
     state_.phase = Phase::Countdown;
     state_.hit = Hit::None;
@@ -155,9 +157,12 @@ void Game::StepBall()
     v = {};
     // As in practice mode, the player who conceded serves next.
     state_.serverSide = ball.x <= 0 ? 0 : 1;
-    const bool finished = ++state_.score[1 - state_.serverSide] >= WinningScore;
+    const int scorer = 1 - state_.serverSide;
+    const bool setWon = ++state_.score[scorer] == PointsPerSet;
+    const bool finished = setWon && ++state_.sets[scorer] == SetsToWin;
     state_.phase = finished ? Phase::Finished : Phase::PointPause;
-    phaseTicks_ = finished ? 0 : PointPauseTicks;
+    // Keep the deciding point visible until the next set begins.
+    phaseTicks_ = finished ? 0 : (setWon ? SetPauseTicks : PointPauseTicks);
 }
 
 void Game::CollideNet(Vec3 previous)

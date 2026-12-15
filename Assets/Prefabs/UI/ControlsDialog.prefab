@@ -963,8 +963,8 @@ MonoBehaviour:
   m_OnCullStateChanged:
     m_PersistentCalls:
       m_Calls: []
-  m_text: "\uC0C1\uB300 \uCF54\uD2B8\uC5D0 \uACF5\uC744 \uB5A8\uC5B4\uB728\uB824
-    \uBA3C\uC800 3\uC810\uC744 \uC5BB\uC73C\uBA74 \uC2B9\uB9AC!"
+  m_text: "3\uC810 \uC120\uCDE8\uB85C \uD55C \uC138\uD2B8 \uC2B9\uB9AC!  \uBA3C\uC800
+    \uB450 \uC138\uD2B8\uB97C \uC774\uAE30\uC138\uC694."
   m_isRightToLeft: 0
   m_fontAsset: {fileID: 11400000, guid: 3b52e8d847329154bbd7d66fef1263ac, type: 2}
   m_sharedMaterial: {fileID: 2540060081820345944, guid: 3b52e8d847329154bbd7d66fef1263ac, type: 2}

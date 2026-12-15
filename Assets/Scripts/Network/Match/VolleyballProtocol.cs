@@ -21,14 +21,16 @@ internal struct VolleyballState
     public uint Tick;
     public VolleyballPhase Phase;
     public ushort PhaseMilliseconds;
-    public byte LeftScore, RightScore, ServerSide;
+    public byte LeftScore, RightScore, ServerSide, LeftSets, RightSets;
     public ushort Rally, HitNumber;
     public VolleyballHit Hit;
     public byte HitterSide;
     public Vector3 Left, Right, Ball, BallVelocity;
 
     public Vector3 Player(int side) => side == 0 ? Left : Right;
-    public byte Points(int side) => side == 0 ? LeftScore : RightScore;
+    public bool SetComplete => LeftScore == VolleyballCourt.PointsPerSet || RightScore == VolleyballCourt.PointsPerSet;
+    public int SetNumber => LeftSets + RightSets + (SetComplete ? 0 : 1);
+    public int Sets(int side) => side == 0 ? LeftSets : RightSets;
 
     public static VolleyballState Interpolate(VolleyballState from, VolleyballState to, float t)
     {
@@ -43,12 +45,17 @@ internal struct VolleyballState
 internal static class VolleyballProtocol
 {
     public const ushort Ready = 260, Input = 261, State = 262;
-    public const byte Version = 1;
+    public const ushort Rematch = 263, RematchStatus = 264;
+    public const byte Version = 2;
     public const int TickRate = 60;
     const int CommonLength = 38;
-    const int StateLength = 102;
+    const int StateLength = 104;
 
-    public static byte[] MakeReady(string matchId) => MakeBody(matchId, CommonLength);
+    public static byte[] MakeRequest(string matchId) => MakeBody(matchId, CommonLength);
+
+    public static bool Matches(byte[] body, string matchId) =>
+        body.Length >= CommonLength && body[0] == Version && matchId != null && body[37] == 0 &&
+        string.Equals(Encoding.ASCII.GetString(body, 1, 36), matchId, StringComparison.OrdinalIgnoreCase);
 
     public static byte[] MakeInput(string matchId, uint sequence, VolleyballInput input)
     {
@@ -63,8 +70,9 @@ internal static class VolleyballProtocol
     public static bool TryReadState(byte[] body, string matchId, out VolleyballState state)
     {
         state = default;
-        if (body.Length != StateLength || body[0] != Version || matchId == null || body[37] != 0 ||
-            !string.Equals(Encoding.ASCII.GetString(body, 1, 36), matchId, StringComparison.OrdinalIgnoreCase) ||
+        if (body.Length != StateLength || !Matches(body, matchId) ||
+            body[45] > VolleyballCourt.PointsPerSet || body[46] > VolleyballCourt.PointsPerSet ||
+            body[102] > VolleyballCourt.SetsToWin || body[103] > VolleyballCourt.SetsToWin ||
             body[42] > (byte)VolleyballPhase.Finished || body[47] > 1 ||
             body[52] > (byte)VolleyballHit.Spike || body[53] > 1)
             return false;
@@ -84,7 +92,9 @@ internal static class VolleyballProtocol
             Left = ReadVector(body, 54),
             Right = ReadVector(body, 66),
             Ball = ReadVector(body, 78),
-            BallVelocity = ReadVector(body, 90)
+            BallVelocity = ReadVector(body, 90),
+            LeftSets = body[102],
+            RightSets = body[103]
         };
         return IsFinite(state.Left) && IsFinite(state.Right) && IsFinite(state.Ball) && IsFinite(state.BallVelocity);
     }

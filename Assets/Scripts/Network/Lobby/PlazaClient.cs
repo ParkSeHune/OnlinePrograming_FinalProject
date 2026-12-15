@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.EventSystems;
 using static PlazaConnection;
 
 public sealed class PlazaClient : MonoBehaviour
@@ -49,6 +50,9 @@ public sealed class PlazaClient : MonoBehaviour
         ui.howTo.onClick.AddListener(() => ui.guide.SetActive(true));
         ui.closeGuide.onClick.AddListener(() => ui.guide.SetActive(false));
         ui.practice.onClick.AddListener(OpenPractice);
+        ui.quit.onClick.AddListener(() => ShowQuit(true));
+        ui.cancelQuit.onClick.AddListener(() => ShowQuit(false));
+        ui.confirmQuit.onClick.AddListener(ConfirmQuit);
         ui.match.onClick.AddListener(ToggleQueue);
         ui.browse.onClick.AddListener(OpenList);
         ui.closeList.onClick.AddListener(CloseList);
@@ -57,6 +61,24 @@ public sealed class PlazaClient : MonoBehaviour
         ui.cancelRoom.onClick.AddListener(() => { ui.cancelRoom.interactable = false; Send(215); });
         ui.logout.onClick.AddListener(() => Disconnect(""));
         ui.leave.onClick.AddListener(() => Send(215));
+    }
+
+    void ShowQuit(bool show)
+    {
+        if (!ui.title.activeSelf || form || ui.guide.activeSelf || link != null) return;
+        ui.quitDialog.SetActive(show);
+        if (EventSystem.current)
+            EventSystem.current.SetSelectedGameObject(show ? ui.cancelQuit.gameObject : null);
+    }
+
+    void ConfirmQuit()
+    {
+        if (!ui.quitDialog.activeInHierarchy) return;
+#if UNITY_EDITOR
+        UnityEditor.EditorApplication.isPlaying = false;
+#else
+        Application.Quit();
+#endif
     }
 
     void OpenAccount(AccountDialog next)
@@ -242,6 +264,7 @@ public sealed class PlazaClient : MonoBehaviour
             else if (form) BackToTitle();
             else if (browsing && !requestPending) CloseList();
             else if (inPlaza) chat.HandleEscape();
+            else if (ui.title.activeSelf) ShowQuit(!ui.quitDialog.activeSelf);
         }
         if (form && link == null && Input.GetKeyDown(KeyCode.Tab)) form.NextField();
         if (link == null) return;
@@ -260,6 +283,11 @@ public sealed class PlazaClient : MonoBehaviour
         if (!inPlaza || matchView || loadingCourt) return;
         if (browsing && !requestPending && Time.unscaledTime >= nextListRefresh) RefreshList();
         
+        ReadPlazaInput();
+    }
+
+    void ReadPlazaInput()
+    {
         Vector2Int direction = Vector2Int.zero;
         if (Application.isFocused && !browsing && !chat.Typing)
         {
@@ -269,6 +297,27 @@ public sealed class PlazaClient : MonoBehaviour
             if (Input.GetKey(KeyCode.DownArrow) || Input.GetKey(KeyCode.S)) direction.y--;
         }
         Move(direction);
+    }
+
+    void OnApplicationFocus(bool focused)
+    {
+        if (!inPlaza || matchView || loadingCourt) return;
+        if (!focused) Move(Vector2Int.zero);
+        else ResetPlazaInput();
+        UpdateMoveHint(focused);
+    }
+
+    void UpdateMoveHint(bool focused)
+    {
+        ui.moveHint.text = focused ? "WASD  /  방향키 이동" : "게임 화면을 클릭하세요";
+    }
+
+    void ResetPlazaInput()
+    {
+        lastDirection = Vector2Int.zero;
+        refreshAt = 0f;
+        if (!chat.Typing && EventSystem.current)
+            EventSystem.current.SetSelectedGameObject(null);
     }
 
     void Move(Vector2Int direction)
@@ -302,9 +351,9 @@ public sealed class PlazaClient : MonoBehaviour
             case 241 when length == 2:
                 if (BitConverter.ToUInt16(body, 0) != 0) { Disconnect("광장에 입장할 수 없습니다."); return; }
                 if (inPlaza) return;
-                // Keep the final score on screen while the server resumes plaza snapshots.
+                // A partner left or the vote expired. Keep the result until dismissed.
                 bool readingResult = matchView && matchView.ShowingResult;
-                if (readingResult) matchView.AllowReturn();
+                if (readingResult) matchView.EndRematch();
                 else CloseCourt();
                 currentMatch = null;
                 hasAssignment = false;
@@ -334,7 +383,8 @@ public sealed class PlazaClient : MonoBehaviour
             case 232 when length == 37:
                 string matchId = ReadString(body, 0, 37);
                 if (matchId == currentMatch) break;
-                CloseCourt();
+                // Both players voted. Reuse the loaded Game scene for the new match.
+                if (!matchView || !matchView.ShowingResult) CloseCourt();
                 currentMatch = matchId;
                 ClearField();
                 ui.Notice("");
@@ -348,6 +398,9 @@ public sealed class PlazaClient : MonoBehaviour
             case RoomChatProtocol.Response:
             case RoomChatProtocol.Notify:
                 chat.Receive(id, body);
+                break;
+            case VolleyballProtocol.RematchStatus when length == 39 && matchView && !inPlaza:
+                if (VolleyballProtocol.Matches(body, currentMatch)) matchView.ShowVote(body[38]);
                 break;
             case VolleyballProtocol.State:
                 ReceiveVolleyball(body);
@@ -375,7 +428,7 @@ public sealed class PlazaClient : MonoBehaviour
                 bool saved = BitConverter.ToUInt16(body, 0) == 0;
                 if (ReadString(body, 2, 37) == requestedMatch && matchView)
                     matchView.SetResultStatus(saved ? "경기 결과가 전적에 반영됐어요." :
-                        "전적 저장 실패 · 서버에서 재시도할 수 있어요.", inPlaza || !saved);
+                        "전적 저장 실패 · 서버에서 재시도할 수 있어요.");
                 // A retry from a previous match should only update the record.
                 if (saved) Send(230);
                 break;
@@ -386,6 +439,8 @@ public sealed class PlazaClient : MonoBehaviour
     {
         ui.plaza.SetActive(true);
         chat.Open(myId, inRoom: false);
+        ResetPlazaInput();
+        UpdateMoveHint(Application.isFocused);
     }
 
     void OpenPractice()
@@ -397,9 +452,20 @@ public sealed class PlazaClient : MonoBehaviour
 
     void ReceiveVolleyball(byte[] body)
     {
-        if (!hasAssignment || !Guid.TryParseExact(currentMatch, "D", out _) ||
-            !VolleyballProtocol.TryReadState(body, currentMatch, out var state)) return;
-        if (matchView) matchView.Receive(state);
+        if (!hasAssignment || !Guid.TryParseExact(currentMatch, "D", out _)) return;
+        if (body.Length > 0 && body[0] != VolleyballProtocol.Version)
+        {
+            Disconnect("게임 버전이 달라요. 서버와 클라이언트를 모두 업데이트해 주세요.");
+            return;
+        }
+        if (!VolleyballProtocol.TryReadState(body, currentMatch, out var state)) return;
+        if (state.Phase == VolleyballPhase.Waiting && matchView && matchView.ShowingResult && requestedMatch != currentMatch)
+        {
+            requestedMatch = currentMatch;
+            ui.arena.SetActive(false);
+            StartOnlineCourt(matchView, state);
+        }
+        else if (matchView) matchView.Receive(state);
         else if (state.Phase == VolleyballPhase.Waiting) LoadCourt(currentMatch, state);
     }
 
@@ -434,13 +500,19 @@ public sealed class PlazaClient : MonoBehaviour
             return;
         }
 
+        StartOnlineCourt(court, initialState);
+    }
+
+    void StartOnlineCourt(VolleyballMatch court, VolleyballState first)
+    {
         volleySequence = 0;
         string matchId = currentMatch;
         string left = side == 0 ? myId : opponent;
         string right = side == 0 ? opponent : myId;
-        court.Open(LeaveOnlineCourt, side, left, right, initialState,
-            input => Send(VolleyballProtocol.Input, VolleyballProtocol.MakeInput(matchId, ++volleySequence, input)), chat);
-        Send(VolleyballProtocol.Ready, VolleyballProtocol.MakeReady(matchId));
+        court.Open(LeaveOnlineCourt, side, left, right, first,
+            input => Send(VolleyballProtocol.Input, VolleyballProtocol.MakeInput(matchId, ++volleySequence, input)), chat,
+            () => Send(VolleyballProtocol.Rematch, VolleyballProtocol.MakeRequest(matchId)));
+        Send(VolleyballProtocol.Ready, VolleyballProtocol.MakeRequest(matchId));
     }
 
     void LeaveOnlineCourt()

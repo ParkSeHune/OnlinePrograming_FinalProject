@@ -6,7 +6,7 @@ using UnityEngine.UI;
 public sealed class MatchHud : MonoBehaviour
 {
     public TMP_Text leftName, rightName, leftScore, rightScore, message, exitLabel;
-    public TMP_Text myLeft, myRight;
+    public TMP_Text myLeft, myRight, setLabel, setScore;
     public GameObject banner, serveLeft, serveRight;
     public Button exit;
     Action onExit;
@@ -32,6 +32,10 @@ public sealed class MatchHud : MonoBehaviour
     {
         SetScore(leftScore, state.LeftScore);
         SetScore(rightScore, state.RightScore);
+        if (setLabel.text.Length == 0 || setLabel.text[0] != '0' + state.SetNumber)
+            setLabel.text = $"{state.SetNumber}세트";
+        if (setScore.text.Length != 5 || setScore.text[0] != '0' + state.LeftSets || setScore.text[4] != '0' + state.RightSets)
+            setScore.text = $"{state.LeftSets} : {state.RightSets}";
         bool serving = state.Phase == VolleyballPhase.Countdown;
         serveLeft.SetActive(serving && state.ServerSide == 0);
         serveRight.SetActive(serving && state.ServerSide == 1);
@@ -39,6 +43,8 @@ public sealed class MatchHud : MonoBehaviour
         {
             VolleyballPhase.Waiting => "상대의 준비를 기다리는 중",
             VolleyballPhase.Countdown => $"{(state.ServerSide == side ? "내 서브" : "상대 서브")}   {Mathf.Max(1, Mathf.CeilToInt(state.PhaseMilliseconds / 1000f))}",
+            VolleyballPhase.PointPause when state.SetComplete =>
+                $"{state.SetNumber}세트  {(state.ServerSide == side ? "패배" : "승리!")}",
             VolleyballPhase.PointPause => state.ServerSide == side ? "상대 득점" : "내 득점!",
             _ => ""
         };

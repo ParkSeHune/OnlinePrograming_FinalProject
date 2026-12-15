@@ -10,7 +10,7 @@ public sealed class VolleyballMatch : MonoBehaviour
     VolleyballPractice practice;
     VolleyballArenaView view;
     Action<VolleyballInput> sendInput;
-    Action leave;
+    Action leave, onRematch;
     ChatPanel chat;
     VolleyballState previous, latest;
     VolleyballInput keys, lastSent;
@@ -29,7 +29,7 @@ public sealed class VolleyballMatch : MonoBehaviour
     void Start()
     {
         result.back.onClick.AddListener(RequestLeave);
-        result.replay.onClick.AddListener(RestartPractice);
+        result.replay.onClick.AddListener(Replay);
 
         var client = FindFirstObjectByType<PlazaClient>();
         if (client)
@@ -50,15 +50,21 @@ public sealed class VolleyballMatch : MonoBehaviour
     }
 
     internal void Open(Action onLeave, int localSide, string leftName, string rightName,
-        VolleyballState initial, Action<VolleyballInput> onInput = null, ChatPanel roomChat = null)
+        VolleyballState initial, Action<VolleyballInput> onInput = null, ChatPanel roomChat = null, Action replay = null)
     {
+        result.gameObject.SetActive(false);
+        onRematch = replay;
+        leaving = false;
+        keys = lastSent = default;
+        nextSend = 0;
+        blendDuration = accumulator = 0;
         leave = onLeave;
         sendInput = onInput;
         chat = roomChat;
         side = localSide;
         previous = latest = initial;
         hud.Open(side, leftName, rightName, RequestLeave, practice != null);
-        view = new VolleyballArenaView(transform, courtCamera);
+        view ??= new VolleyballArenaView(transform, courtCamera);
         view.Render(initial, side, 0f);
         hud.Render(initial, side);
     }
@@ -71,7 +77,7 @@ public sealed class VolleyballMatch : MonoBehaviour
         latest = next;
         blendStarted = Time.unscaledTimeAsDouble;
         blendDuration = Mathf.Clamp(elapsedTicks * Step, .025f, .12f);
-        // The final snapshot and the plaza return may arrive in the same TCP read.
+        // Show the final before processing any subsequent vote or save responses.
         if (latest.Phase == VolleyballPhase.Finished) ShowResult();
     }
 
@@ -82,11 +88,16 @@ public sealed class VolleyballMatch : MonoBehaviour
         result.Show(latest, side, hud.leftName.text, hud.rightName.text, practice != null);
     }
 
-    internal void AllowReturn() => result.back.interactable = true;
+    internal void EndRematch() => result.SetRematch(false, false);
 
-    internal void SetResultStatus(string message, bool canReturn)
+    internal void ShowVote(byte mask)
     {
-        if (ShowingResult) result.SetStatus(message, canReturn);
+        if (ShowingResult) result.SetRematch((mask & (1 << side)) != 0, true);
+    }
+
+    internal void SetResultStatus(string message)
+    {
+        if (ShowingResult) result.status.text = message;
     }
 
     void Update()
@@ -99,7 +110,7 @@ public sealed class VolleyballMatch : MonoBehaviour
         }
         if (ShowingResult)
         {
-            if (practice != null && Input.GetKeyDown(KeyCode.R)) RestartPractice();
+            if (Input.GetKeyDown(KeyCode.R)) Replay();
             return;
         }
 
@@ -169,16 +180,16 @@ public sealed class VolleyballMatch : MonoBehaviour
         leave();
     }
 
-    void RestartPractice()
+    void Replay()
     {
-        if (practice == null || !ShowingResult) return;
-        result.gameObject.SetActive(false);
-        practice = new VolleyballPractice();
-        accumulator = 0f;
-        keys = default;
-        previous = latest = practice.Snapshot;
-        hud.Open(side, "플레이어", "연습 봇", RequestLeave, true);
-        hud.Render(latest, side);
+        if (!ShowingResult || !result.replay.interactable) return;
+        if (practice != null)
+        {
+            OpenPractice(leave);
+            return;
+        }
+        result.SetRematch(true, true);
+        onRematch?.Invoke();
     }
 
     void OnDestroy() => view?.Dispose();

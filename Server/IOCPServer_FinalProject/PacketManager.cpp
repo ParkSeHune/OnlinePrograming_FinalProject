@@ -164,6 +164,7 @@ void PacketManager::ProcessBytes(UINT32 client, const std::vector<char>& bytes)
             break;
         case PACKET_ID::ROOM_ENTER_REQUEST: ProcessEnterRoom(client, header.PacketLength, data); break;
         case PACKET_ID::ROOM_LEAVE_REQUEST: ProcessLeaveRoom(client, header.PacketLength, data); break;
+        case PACKET_ID::REMATCH_REQUEST:
         case PACKET_ID::VOLLEYBALL_READY:
         case PACKET_ID::VOLLEYBALL_INPUT:
             ProcessVolleyball(client, header, data);
@@ -431,27 +432,61 @@ bool PacketManager::StartMatch(Room& room, bool fromPlaza)
 
 void PacketManager::ProcessVolleyball(UINT32 client, const PACKET_HEADER& header, const char* data)
 {
-    const bool ready = header.PacketId == static_cast<UINT16>(PACKET_ID::VOLLEYBALL_READY);
-    if (header.Type != 0 || header.PacketLength != (ready ? sizeof(VOLLEYBALL_READY_PACKET)
-                                                          : sizeof(VOLLEYBALL_INPUT_PACKET))) return;
+    const auto type = static_cast<PACKET_ID>(header.PacketId);
+    const auto size = type == PACKET_ID::VOLLEYBALL_INPUT ? sizeof(VOLLEYBALL_INPUT_PACKET)
+                                                         : sizeof(VOLLEYBALL_READY_PACKET);
+    if (header.Type != 0 || header.PacketLength != size) return;
     VOLLEYBALL_INPUT_PACKET packet{};
     memcpy(&packet, data, header.PacketLength);
     if (packet.Version != volley::Version || packet.MatchId[36] != 0) return;
 
-    const auto it = matches_.find(std::string(packet.MatchId, 36));
+    const std::string id(packet.MatchId, 36);
+    const auto it = matches_.find(id);
     if (it == matches_.end()) return;
     auto& match = it->second;
     const auto user = users_.GetUserByConnIdx(client);
-    if (!match.game || !match.winner.empty() || match.room < 0 ||
+    if (!match.game || match.room < 0 ||
         user->GetCurrentRoom() != match.room || user->GetDomainState() != User::DOMAIN_STATE::ROOM) return;
     // The socket and its login session determine the side, never the request.
     for (int side = 0; side < ROOM_CAPACITY; ++side) {
         const auto& slot = match.players[side];
         if (slot.client != client || slot.session != user->GetLoginRequestId()) continue;
-        if (ready) match.game->Ready(side);
+        if (type == PACKET_ID::REMATCH_REQUEST) {
+            RequestRematch(id, match, side);
+            return;
+        }
+        if (!match.winner.empty()) return;
+        if (type == PACKET_ID::VOLLEYBALL_READY) match.game->Ready(side);
         else match.game->Input(side, packet.Sequence, packet.Horizontal, packet.Forward, packet.Actions);
         return;
     }
+}
+
+void PacketManager::RequestRematch(const std::string& id, Match& match, int side)
+{
+    // Only the two original sessions may vote, once each, on this finished match.
+    if (match.winner.empty() || std::chrono::steady_clock::now() >= match.rematchUntil) return;
+    const auto bit = static_cast<UINT8>(1u << side);
+    if (match.rematchMask & bit) return;
+    match.rematchMask |= bit;
+    if (match.rematchMask != 3) {
+        auto packet = MakePacket<REMATCH_STATUS_PACKET>(PACKET_ID::REMATCH_STATUS);
+        packet.Version = volley::Version;
+        id.copy(packet.MatchId, sizeof(packet.MatchId) - 1);
+        packet.ReadyMask = match.rematchMask;
+        for (const auto& player : match.players)
+            SendPacketFunc(player.client, sizeof(packet), reinterpret_cast<char*>(&packet));
+        return;
+    }
+
+    // The room and seats stay the same. A new GUID isolates inputs and Redis writes.
+    auto room = rooms_.GetRoomByNumber(match.room);
+    if (!room || !StartMatch(*room, true)) {
+        LeaveMatch(match.room);
+        return;
+    }
+    match.room = -1;
+    if (match.saved) matches_.erase(id);
 }
 
 void PacketManager::SendVolleyballState(const std::string& id, const Match& match)
@@ -468,7 +503,11 @@ void PacketManager::TickVolleyball()
 {
     for (auto it = matches_.begin(); it != matches_.end();) {
         auto& [id, match] = *it++; // LeaveMatch can erase the current match.
-        if (!match.game || match.room < 0 || !match.winner.empty()) continue;
+        if (!match.game || match.room < 0) continue;
+        if (!match.winner.empty()) {
+            if (std::chrono::steady_clock::now() >= match.rematchUntil) LeaveMatch(match.room);
+            continue;
+        }
         const bool publish = match.game->Advance();
         if (match.game->ReadyTimedOut()) {
             LeaveMatch(match.room);
@@ -478,9 +517,10 @@ void PacketManager::TickVolleyball()
         SendVolleyballState(id, match);
         const auto& state = match.game->Snapshot();
         if (state.phase == volley::Phase::Finished) {
-            const int winner = state.score[0] > state.score[1] ? 0 : 1;
+            const int winner = state.sets[0] > state.sets[1] ? 0 : 1;
+            match.rematchUntil = std::chrono::steady_clock::now() + std::chrono::seconds(60);
             printf("Final %s: %u - %u, winner %s\n", id.c_str(),
-                   state.score[0], state.score[1], match.players[winner].id.c_str());
+                   state.sets[0], state.sets[1], match.players[winner].id.c_str());
             SaveMatch(id, match.players[winner].id);
         }
     }
@@ -513,7 +553,7 @@ void PacketManager::LeaveMatch(int room, int disconnected)
                     SendPacketFunc(slot.client, sizeof(packet), reinterpret_cast<char*>(&packet));
         }
         ReturnToPlaza(match, disconnected);
-        if (match.winner.empty()) matches_.erase(it);
+        if (match.winner.empty() || match.saved) matches_.erase(it);
         else match.room = -1; // Retain the confirmed result for saving or retry.
         return;
     }
@@ -538,7 +578,7 @@ void PacketManager::SaveMatch(const std::string& id, const std::string& winner)
         fprintf(stderr, "Invalid winner for match %s\n", id.c_str());
         return;
     }
-    if (match.saving) return;
+    if (match.saving || match.saved) return;
     match.winner = winner;
     match.saving = true;
     RedisTask task;
@@ -561,11 +601,13 @@ void PacketManager::ProcessRedisResult(const RedisTask& task)
         for (const auto& slot : it->second.players)
             if (users_.GetUserByConnIdx(slot.client)->GetLoginRequestId() == slot.session)
                 SendPacketFunc(slot.client, sizeof(packet), reinterpret_cast<char*>(&packet));
+        auto& match = it->second;
+        match.saving = false;
         if (task.result == ERROR_CODE::NONE) {
-            ReturnToPlaza(it->second);
-            matches_.erase(it);
+            match.saved = true;
+            // A completed court remains available until both vote, someone leaves or time expires.
+            if (!match.game || match.room < 0) matches_.erase(it);
         } else {
-            it->second.saving = false;
             fprintf(stderr, "Save failed; retry: finish %s %s\n", task.matchId.c_str(), task.userId.c_str());
         }
         return;

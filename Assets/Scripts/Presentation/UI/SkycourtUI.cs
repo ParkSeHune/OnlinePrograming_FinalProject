@@ -7,7 +7,9 @@ using UnityEngine.UI;
 public sealed class SkycourtUI : MonoBehaviour
 {
     [Header("Title and login")]
-    public GameObject title, guide;
+    public GameObject title, guide, quitDialog;
+    public Button quit, cancelQuit, confirmQuit;
+    public TMP_Text moveHint;
     public Button onlinePlay, signUp, practice, howTo, closeGuide;
     public AccountDialog loginDialog, registration;
 

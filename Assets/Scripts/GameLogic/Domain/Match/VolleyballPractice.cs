@@ -5,7 +5,7 @@ internal static class VolleyballCourt
     public const float HalfLength = 8f, HalfWidth = 4.5f;
     public const float NetHeight = 1.65f, NetHalfThickness = .075f;
     public const float BallRadius = .26f, PlayerRadius = .43f;
-    public const int WinningScore = 3;
+    public const int PointsPerSet = 3, SetsToWin = 2;
 
     public static Vector3 Forward(int side) => side == 0 ? Vector3.right : Vector3.left;
     public static Vector3 Spawn(int side) => new Vector3(-4.1f * Forward(side).x, 0f, 0f);
@@ -18,7 +18,7 @@ internal sealed class VolleyballPractice
     const float Gravity = 12.5f, RunSpeed = 5.8f, JumpSpeed = 6.2f;
     const float HitYawRange = 15f;
     const int Substeps = 3;
-    const int CountdownTicks = 120, PointPauseTicks = 75;
+    const int CountdownTicks = 120, PointPauseTicks = 75, SetPauseTicks = 150;
 
     readonly Vector3[] position = new Vector3[2];
     readonly float[] verticalSpeed = new float[2];
@@ -56,6 +56,7 @@ internal sealed class VolleyballPractice
 
     void BeginRally()
     {
+        if (state.SetComplete) state.LeftScore = state.RightScore = 0;
         state.Rally++;
         state.Phase = VolleyballPhase.Countdown;
         state.Hit = VolleyballHit.None;
@@ -151,9 +152,14 @@ internal sealed class VolleyballPractice
         state.ServerSide = (byte)(state.Ball.x <= 0f ? 0 : 1);
         if (state.ServerSide == 0) state.RightScore++;
         else state.LeftScore++;
-        bool finished = state.LeftScore >= VolleyballCourt.WinningScore || state.RightScore >= VolleyballCourt.WinningScore;
+        if (state.SetComplete)
+        {
+            if (state.LeftScore == VolleyballCourt.PointsPerSet) state.LeftSets++;
+            else state.RightSets++;
+        }
+        bool finished = state.LeftSets == VolleyballCourt.SetsToWin || state.RightSets == VolleyballCourt.SetsToWin;
         state.Phase = finished ? VolleyballPhase.Finished : VolleyballPhase.PointPause;
-        phaseTicks = finished ? 0 : PointPauseTicks;
+        phaseTicks = finished ? 0 : state.SetComplete ? SetPauseTicks : PointPauseTicks;
     }
 
     static void ReflectWall(ref float coordinate, ref float speed, float halfExtent)
