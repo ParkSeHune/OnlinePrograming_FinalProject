@@ -1,5 +1,7 @@
 ﻿#include "PacketManager.h"
 #include <objbase.h>
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -192,16 +194,22 @@ void PacketManager::ProcessBytes(UINT32 client, const std::vector<char>& bytes)
                 SetWaiting(client, header.PacketId == static_cast<UINT16>(PACKET_ID::QUEUE_JOIN));
             break;
         case PACKET_ID::ROOM_CREATE_REQUEST:
-            if (header.PacketLength == sizeof(header)) CreateRoom(client);
+            {
+                ROOM_CREATE_REQUEST_PACKET request{};
+                if (header.PacketLength == sizeof(request)) memcpy(&request, data, sizeof(request));
+                CreateRoom(client, request);
+                SecureZeroMemory(request.Password, sizeof(request.Password));
+            }
             break;
         case PACKET_ID::ROOM_LIST_REQUEST:
             if (header.PacketLength == sizeof(header)) ListRooms(client);
             break;
-        case PACKET_ID::PUBLIC_ROOM_JOIN:
-            if (header.PacketLength == sizeof(PUBLIC_ROOM_JOIN_PACKET)) {
-                PUBLIC_ROOM_JOIN_PACKET request;
-                memcpy(&request, data, sizeof(request));
-                JoinPublicRoom(client, request.ListingId);
+        case PACKET_ID::LISTED_ROOM_JOIN:
+            {
+                LISTED_ROOM_JOIN_PACKET request{};
+                if (header.PacketLength == sizeof(request)) memcpy(&request, data, sizeof(request));
+                JoinListedRoom(client, request);
+                SecureZeroMemory(request.Password, sizeof(request.Password));
             }
             break;
         }
@@ -279,10 +287,17 @@ void PacketManager::EnterPlaza(UINT32 client)
     SendPacketFunc(client, sizeof(response), reinterpret_cast<char*>(&response));
 }
 
+bool PacketManager::CanChooseRoom(UINT32 client)
+{
+    // Hosts still have a plaza avatar until the second seat is filled.
+    return plaza_.Contains(client) &&
+           users_.GetUserByConnIdx(client)->GetDomainState() == User::DOMAIN_STATE::LOGIN;
+}
+
 void PacketManager::SetWaiting(UINT32 client, bool waiting)
 {
     auto response = MakePacket<QUEUE_STATE_PACKET>(PACKET_ID::QUEUE_STATE);
-    if (!plaza_.Contains(client))
+    if (!CanChooseRoom(client))
         response.Result = static_cast<UINT16>(ERROR_CODE::ENTER_ROOM_INVALID_USER_STATUS);
     else
         plaza_.SetWaiting(client, waiting);
@@ -290,18 +305,64 @@ void PacketManager::SetWaiting(UINT32 client, bool waiting)
     SendPacketFunc(client, sizeof(response), reinterpret_cast<char*>(&response));
 }
 
-void PacketManager::CreateRoom(UINT32 client)
+namespace {
+template<size_t N>
+bool ValidRoomText(const char (&value)[N], bool allowEmpty = false)
+{
+    const size_t length = strnlen_s(value, N);
+    return length < N && (length ? IsValidText(value, length, true) : allowEmpty) &&
+        std::all_of(value + length, std::end(value), [](char c) { return c == 0; });
+}
+
+// Room credentials are transient. Only a per-listing random key and verifier survive creation.
+bool RoomDigest(const std::array<unsigned char, 16>& salt, std::string_view password,
+                std::array<unsigned char, 32>& digest)
+{
+    return BCRYPT_SUCCESS(BCryptHash(BCRYPT_HMAC_SHA256_ALG_HANDLE,
+        const_cast<PUCHAR>(salt.data()), static_cast<ULONG>(salt.size()),
+        reinterpret_cast<PUCHAR>(const_cast<char*>(password.data())), static_cast<ULONG>(password.size()),
+        digest.data(), static_cast<ULONG>(digest.size())));
+}
+}
+
+bool PacketManager::Listing::SetPassword(std::string_view password)
+{
+    if (!locked) return password.empty();
+    return !password.empty() &&
+        BCRYPT_SUCCESS(BCryptGenRandom(nullptr, salt.data(), static_cast<ULONG>(salt.size()),
+                                      BCRYPT_USE_SYSTEM_PREFERRED_RNG)) &&
+        RoomDigest(salt, password, digest);
+}
+
+bool PacketManager::Listing::Accepts(std::string_view password) const
+{
+    if (!locked) return password.empty();
+    std::array<unsigned char, 32> submitted{};
+    if (password.empty() || !RoomDigest(salt, password, submitted)) return false;
+    volatile unsigned int mismatch = 0;
+    for (size_t i = 0; i < digest.size(); ++i)
+        mismatch = mismatch | (submitted[i] ^ digest[i]);
+    return mismatch == 0;
+}
+
+void PacketManager::CreateRoom(UINT32 client, const ROOM_CREATE_REQUEST_PACKET& request)
 {
     auto reply = MakePacket<ROOM_CREATE_RESPONSE_PACKET>(PACKET_ID::ROOM_CREATE_RESPONSE);
     reply.RoomNumber = -1;
-    if (!plaza_.Contains(client) || plaza_.Waiting(client)) {
+    if (!CanChooseRoom(client) || plaza_.Waiting(client)) {
         reply.Result = static_cast<UINT16>(ERROR_CODE::ENTER_ROOM_INVALID_USER_STATUS);
+    } else if (request.Locked > 1 || !ValidRoomText(request.Title) ||
+               !ValidRoomText(request.Password, !request.Locked) || (!request.Locked && request.Password[0])) {
+        reply.Result = static_cast<UINT16>(ERROR_CODE::ROOM_INVALID_SETTINGS);
     } else if (auto room = rooms_.FindEmptyRoom()) {
-        reply.Result = room->EnterUser(users_.GetUserByConnIdx(client));
+        Listing entry{room, request.Title, request.Locked != 0};
+        if (!entry.SetPassword(request.Password))
+            reply.Result = static_cast<UINT16>(ERROR_CODE::NEW_ROOM_FAIL_ENTER);
+        else
+            reply.Result = room->EnterUser(users_.GetUserByConnIdx(client));
         if (reply.Result == 0) {
-            plaza_.Leave(client);
             reply.RoomNumber = room->GetRoomNumber();
-            openRooms_.emplace(++nextListingId_, room);
+            openRooms_.emplace(++nextListingId_, std::move(entry));
         }
     } else {
         reply.Result = static_cast<UINT16>(ERROR_CODE::NEW_ROOM_USED_ALL_OBJ);
@@ -312,37 +373,40 @@ void PacketManager::CreateRoom(UINT32 client)
 void PacketManager::ListRooms(UINT32 client)
 {
     auto reply = MakePacket<ROOM_LIST_RESPONSE_PACKET>(PACKET_ID::ROOM_LIST_RESPONSE);
-    if (!plaza_.Contains(client)) {
+    if (!CanChooseRoom(client)) {
         reply.Result = static_cast<UINT16>(ERROR_CODE::ENTER_ROOM_INVALID_USER_STATUS);
     } else {
-        for (const auto& [id, room] : openRooms_) {
+        for (const auto& [id, entry] : openRooms_) {
+            auto room = entry.room;
             auto& row = reply.Rooms[reply.Count++];
             row.ListingId = id;
+            row.Locked = entry.locked;
+            entry.title.copy(row.Title, MAX_ROOM_TITLE_BYTES);
             row.RoomNumber = room->GetRoomNumber();
             room->Players().front()->GetUserId().copy(row.HostId, MAX_USER_ID_LEN);
         }
     }
-    reply.PacketLength = static_cast<UINT16>(sizeof(reply) - (MAX_MATCH_ROOMS - reply.Count) * sizeof(PUBLIC_ROOM_INFO));
+    reply.PacketLength = static_cast<UINT16>(sizeof(reply) - (MAX_MATCH_ROOMS - reply.Count) * sizeof(ROOM_LISTING_INFO));
     SendPacketFunc(client, reply.PacketLength, reinterpret_cast<char*>(&reply));
 }
 
-bool PacketManager::IsPublicRoom(int number) const
+bool PacketManager::IsListedRoom(int number) const
 {
     return std::any_of(openRooms_.begin(), openRooms_.end(), [number](const auto& entry) {
-        return entry.second->GetRoomNumber() == number;
+        return entry.second.room->GetRoomNumber() == number;
     });
 }
 
 void PacketManager::OnRoomLeave(int room, UINT32 client, bool disconnected)
 {
     const auto closed = std::erase_if(openRooms_, [room](const auto& entry) {
-        return entry.second->GetRoomNumber() == room;
+        return entry.second.room->GetRoomNumber() == room;
     });
     if (closed) {
         if (!disconnected) EnterPlaza(client);
         return;
     }
-    LeaveMatch(room, disconnected ? static_cast<int>(client) : -1);
+    LeaveMatch(room, static_cast<int>(client), disconnected);
 }
 
 // Direct joins and queue assignments claim the second seat on the same game thread.
@@ -354,19 +418,22 @@ bool PacketManager::FillRoom(Room& room, UINT32 guest)
         room.LeaveUser(user);
         return false;
     }
-    plaza_.Leave(guest);
+    for (auto player : room.Players())
+        plaza_.Leave(static_cast<UINT32>(player->GetNetConnIdx()));
     return true;
 }
 
-void PacketManager::JoinPublicRoom(UINT32 client, UINT32 listingId)
+void PacketManager::JoinListedRoom(UINT32 client, const LISTED_ROOM_JOIN_PACKET& request)
 {
-    auto reply = MakePacket<PUBLIC_ROOM_REJECTED_PACKET>(PACKET_ID::PUBLIC_ROOM_REJECTED);
-    auto it = openRooms_.find(listingId);
-    if (!plaza_.Contains(client) || plaza_.Waiting(client)) {
+    auto reply = MakePacket<LISTED_ROOM_REJECTED_PACKET>(PACKET_ID::LISTED_ROOM_REJECTED);
+    auto it = openRooms_.find(request.ListingId);
+    if (!CanChooseRoom(client) || plaza_.Waiting(client)) {
         reply.Result = static_cast<UINT16>(ERROR_CODE::ENTER_ROOM_INVALID_USER_STATUS);
     } else if (it == openRooms_.end()) {
         reply.Result = static_cast<UINT16>(ERROR_CODE::ROOM_NOT_USED);
-    } else if (FillRoom(*it->second, client)) {
+    } else if (!ValidRoomText(request.Password, true) || !it->second.Accepts(request.Password)) {
+        reply.Result = static_cast<UINT16>(ERROR_CODE::ROOM_WRONG_PASSWORD);
+    } else if (FillRoom(*it->second.room, client)) {
         openRooms_.erase(it);
         return; // Assignment and match ID are the success response.
     } else {
@@ -379,8 +446,10 @@ void PacketManager::PairWaitingPlayers()
 {
     UINT32 first, second;
     while (!openRooms_.empty() && plaza_.FirstWaiting(first)) {
-        auto oldest = openRooms_.begin();
-        if (!FillRoom(*oldest->second, first)) return;
+        const auto oldest = std::find_if(openRooms_.begin(), openRooms_.end(),
+            [](const auto& entry) { return !entry.second.locked; });
+        if (oldest == openRooms_.end()) break; // Two queued users may still play each other.
+        if (!FillRoom(*oldest->second.room, first)) return;
         openRooms_.erase(oldest);
     }
     while (plaza_.NextPair(first, second)) {
@@ -391,7 +460,6 @@ void PacketManager::PairWaitingPlayers()
             room->LeaveUser(host);
             return;
         }
-        plaza_.Leave(first);
     }
 }
 
@@ -540,19 +608,24 @@ void PacketManager::ReturnToPlaza(Match& match, int disconnected)
     match.room = -1;
 }
 
-void PacketManager::LeaveMatch(int room, int disconnected)
+void PacketManager::LeaveMatch(int room, int leavingClient, bool disconnected)
 {
     for (auto it = matches_.begin(); it != matches_.end(); ++it) {
         auto& match = it->second;
         if (match.room != room) continue;
         if (match.fromPlaza && match.winner.empty()) {
-            auto packet = MakePacket<MATCH_STARTED_PACKET>(PACKET_ID::MATCH_CANCELLED);
+            auto packet = MakePacket<MATCH_CANCELLED_PACKET>(PACKET_ID::MATCH_CANCELLED);
             it->first.copy(packet.MatchId, sizeof(packet.MatchId) - 1);
-            for (const auto& slot : match.players)
-                if (static_cast<int>(slot.client) != disconnected)
-                    SendPacketFunc(slot.client, sizeof(packet), reinterpret_cast<char*>(&packet));
+            for (const auto& slot : match.players) {
+                const bool self = static_cast<int>(slot.client) == leavingClient;
+                if ((self && disconnected) || users_.GetUserByConnIdx(slot.client)->GetLoginRequestId() != slot.session)
+                    continue;
+                packet.Reason = leavingClient < 0 ? CancelReason::ReadyTimeout :
+                    (self ? CancelReason::Left : CancelReason::OpponentLeft);
+                SendPacketFunc(slot.client, sizeof(packet), reinterpret_cast<char*>(&packet));
+            }
         }
-        ReturnToPlaza(match, disconnected);
+        ReturnToPlaza(match, disconnected ? leavingClient : -1);
         if (match.winner.empty() || match.saved) matches_.erase(it);
         else match.room = -1; // Retain the confirmed result for saving or retry.
         return;
@@ -650,7 +723,7 @@ void PacketManager::ProcessEnterRoom(UINT32 clientIndex_, UINT16 packetSize_, ch
 	roomEnterResPacket.PacketId = (UINT16)PACKET_ID::ROOM_ENTER_RESPONSE;
 	roomEnterResPacket.PacketLength = sizeof(ROOM_ENTER_RESPONSE_PACKET);
 				
-	roomEnterResPacket.Result = plaza_.Waiting(clientIndex_) || IsPublicRoom(pRoomEnterReqPacket->RoomNumber)
+	roomEnterResPacket.Result = plaza_.Waiting(clientIndex_) || IsListedRoom(pRoomEnterReqPacket->RoomNumber)
         ? static_cast<INT16>(ERROR_CODE::ENTER_ROOM_INVALID_USER_STATUS)
         : rooms_.EnterUser(pRoomEnterReqPacket->RoomNumber, pReqUser);
 

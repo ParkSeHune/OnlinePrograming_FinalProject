@@ -75,7 +75,11 @@ Get-Service -Name Memurai
 ### 5. 매칭과 경기 진행
 
 - **자동 매칭**은 두 사람이 광장에서 **자동 매칭**을 누르면 됩니다. 먼저 열린 공개방이 있다면 그 방에 우선 배정됩니다.
-- **공개방**에서 만나려면 한 명이 **공개방 만들기**를 누르고 다른 한 명이 **방 목록**에서 방장 아이디를 확인한 뒤 **참가**를 누릅니다. 정원은 방장 포함 2명입니다. 이미 자동 매칭 대기자가 있으면 그 사람이 먼저 배정될 수 있습니다.
+- **방 만들기**에서 제목을 입력한 뒤 **공개방** 또는 **비밀방**을 고릅니다. 방은 방장 포함 2인용입니다. 공개방에는 자동 매칭 대기자가 먼저 입장할 수 있습니다.
+- 대기실 오른쪽 위 **창 내리기** 또는 **Esc**를 누르면 방을 유지한 채 **WASD / 방향키**로 광장을 돌아다니고 채팅할 수 있습니다. 상대가 들어오면 바로 경기가 시작됩니다. 창을 다시 보려면 오른쪽 아래 **대기실 열기**를 누르고, 방을 닫으려면 대기실에서 **방 닫고 광장으로**를 누릅니다.
+- **비밀방**은 비밀번호가 필요하며 자동 매칭에서 제외됩니다. 친구는 **방 목록**에서 자물쇠가 있는 방의 제목과 방장 아이디를 확인하고 **참가**를 눌러 비밀번호를 입력합니다. 비밀번호를 잘못 입력해도 같은 창에서 다시 시도할 수 있습니다.
+- 제목은 UTF-8 기준 1~60바이트, 방 비밀번호는 1~32바이트입니다. 방 비밀번호는 목록에 표시되지 않습니다. 현재 게임 연결은 암호화되지 않으니 계정 비밀번호와 다른 일회용 방 비밀번호를 사용하세요.
+- **경기 도중 상대가 나가거나 접속을 종료하면** 남은 사람도 자동으로 광장에 복귀합니다. 이때 로그인은 유지되며 승패는 기록하지 않습니다.
 - 두 사람의 코트 로딩이 끝나면 2초 뒤 자동으로 서브합니다. 몸에 닿은 공은 자동으로 받아칩니다. 공이 상대 코트 바닥에 떨어지면 내가 1점을 얻고, 실점한 쪽이 다음 서브를 맡습니다.
 - 온라인 대전과 연습 모두 **3점 선취로 한 세트 승리**입니다. 한 세트가 끝나면 세트 승수를 유지하고 득점만 0대0으로 초기화합니다. 두 세트를 먼저 따면 경기가 끝납니다. 결과 창의 큰 숫자는 최종 세트 승수입니다.
 - 온라인 결과 창에서 두 사람이 **60초 안에 계속하기**를 누르면 같은 상대와 새 경기를 시작합니다. 한 명만 누르면 대기하고, 한쪽이 **광장으로**를 누르거나 연결이 끊기면 재경기 대기를 종료합니다. 저장한 전적은 유지됩니다.
@@ -131,7 +135,7 @@ HMGET volley:stats:volleyDemoB wins losses
 | --- | --- |
 | 메인·회원가입·로그인·조작법 | TitleMenu, SignUpDialog, LoginDialog, ControlsDialog |
 | 광장·플레이어 | PlazaHud, PlazaPlayer |
-| 공개방·한 줄 목록·대기실 | RoomDirectory, RoomListing, WaitingRoom |
+| 공개방·비밀방 생성과 참가, 목록, 대기실 | RoomDialog, RoomDirectory, RoomListing, WaitingRoom |
 | 경기 배정 | CourtLoading |
 | 경기 점수판·결과 창 | GameCanvas, MatchHud, MatchResultDialog |
 | 광장·경기 채팅 | ChatDock, ChatLine |
@@ -151,7 +155,7 @@ HMGET volley:stats:volleyDemoB wins losses
 | [GameLogic](Assets/Scripts/GameLogic) | Application/Match에서 경기 진행과 입력을, Domain/Match에서 연습용 경기 물리와 봇을 처리합니다. |
 | [Network](Assets/Scripts/Network) | Core는 TCP 연결, Lobby는 [광장 접속과 매칭](Assets/Scripts/Network/Lobby/PlazaClient.cs), Lobby/Message는 공용 채팅 메시지, Match는 경기 패킷을 담당합니다. |
 | [Objects](Assets/Scripts/Objects) | Lobby에서 광장 캐릭터와 이름표를, Match에서 3D 코트와 선수, 공을 표시합니다. |
-| [Presentation/UI](Assets/Scripts/Presentation/UI) | [SkycourtUI](Assets/Scripts/Presentation/UI/SkycourtUI.cs)는 화면과 버튼을 연결합니다. Lobby는 [회원가입·로그인 창](Assets/Scripts/Presentation/UI/Lobby/AccountDialog.cs), 채팅창과 방 목록, Gameplay는 [경기 점수판](Assets/Scripts/Presentation/UI/Gameplay/MatchHud.cs)과 [결과 창](Assets/Scripts/Presentation/UI/Gameplay/MatchResultDialog.cs)을 담당합니다. |
+| [Presentation/UI](Assets/Scripts/Presentation/UI) | [SkycourtUI](Assets/Scripts/Presentation/UI/SkycourtUI.cs)는 화면과 버튼을 연결합니다. [RoomDialog](Assets/Scripts/Presentation/UI/Lobby/RoomDialog.cs)에서 방 설정과 입장 비밀번호를 확인합니다. Lobby는 [회원가입·로그인 창](Assets/Scripts/Presentation/UI/Lobby/AccountDialog.cs), 채팅창과 방 목록, Gameplay는 [경기 점수판](Assets/Scripts/Presentation/UI/Gameplay/MatchHud.cs)과 [결과 창](Assets/Scripts/Presentation/UI/Gameplay/MatchResultDialog.cs)을 담당합니다. |
 
 ## IOCP 서버의 3D 경기 연동
 
@@ -161,7 +165,7 @@ HMGET volley:stats:volleyDemoB wins losses
 2. `261`을 받으면 접속 세션을 기준으로 경기와 선수 자리를 확인합니다. 좌우·앞뒤 축은 최신 값을 저장하고 점프·스파이크는 한 번만 소비합니다. 새 입력 없이 일정 시간이 지나면 양축을 0으로 만듭니다. 유효한 입력은 경기 틱에서 적용합니다.
 3. 서버는 60Hz 고정 스텝으로 이동, 점프, 공 중력과 충돌, 득점을 계산합니다. `262`에는 좌표와 점수를 함께 넣어 두 참가자에게 초당 20회 전송합니다. 서브, 타격, 득점, 종료가 발생한 틱에도 즉시 전송합니다.
 4. 한 세트를 3점으로 끝내고 두 세트를 이기면 서버가 전적을 한 번 저장합니다. `262`로 결과 창을 열고 `233`으로 저장 결과를 표시합니다.
-5. 결과 창에서 `263`으로 계속하기를 요청하면 `264`로 대기 상태를 공유합니다. 두 세션이 모두 동의하면 같은 방에서 새 경기 ID를 발급하고 `247 → 232 → 262 → 260`을 반복합니다. 60초가 지나거나 한쪽이 나가면 `241`로 광장에 복귀합니다. 경기 도중 퇴장 시에는 `248`과 `241`을 받습니다.
+5. 결과 창에서 `263`으로 계속하기를 요청하면 `264`로 대기 상태를 공유합니다. 두 세션이 모두 동의하면 같은 방에서 새 경기 ID를 발급하고 `247 → 232 → 262 → 260`을 반복합니다. 60초가 지나거나 한쪽이 나가면 `241`로 광장에 복귀합니다. 경기 도중 퇴장 시 `248`로 취소 사유를 받고 코트를 정리한 뒤 `241`로 광장에 복귀합니다.
 
 ### 좌표와 경기 상태
 

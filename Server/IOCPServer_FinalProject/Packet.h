@@ -57,8 +57,8 @@ enum class  PACKET_ID : UINT16
     ROOM_CREATE_RESPONSE = 251,
     ROOM_LIST_REQUEST = 252,
     ROOM_LIST_RESPONSE = 253,
-    PUBLIC_ROOM_JOIN = 254,
-    PUBLIC_ROOM_REJECTED = 255,
+    LISTED_ROOM_JOIN = 254,
+    LISTED_ROOM_REJECTED = 255,
     VOLLEYBALL_READY = 260,
     VOLLEYBALL_INPUT = 261,
     VOLLEYBALL_STATE = 262,
@@ -205,34 +205,54 @@ struct MATCH_ASSIGNMENT_PACKET : PACKET_HEADER
     char OpponentId[MAX_USER_ID_LEN + 1];
 };
 
+constexpr int MAX_ROOM_TITLE_BYTES = 60;
+constexpr int MAX_ROOM_PASSWORD_BYTES = 32;
+
+struct ROOM_CREATE_REQUEST_PACKET : PACKET_HEADER
+{
+    UINT8 Locked;
+    char Title[MAX_ROOM_TITLE_BYTES + 1];
+    char Password[MAX_ROOM_PASSWORD_BYTES + 1];
+};
+
 struct ROOM_CREATE_RESPONSE_PACKET : PACKET_HEADER
 {
     UINT16 Result;
     INT32 RoomNumber;
 };
 
-struct PUBLIC_ROOM_INFO
+struct ROOM_LISTING_INFO
 {
     UINT32 ListingId;
     INT32 RoomNumber;
     char HostId[MAX_USER_ID_LEN + 1];
+    UINT8 Locked;
+    char Title[MAX_ROOM_TITLE_BYTES + 1];
 };
 
 struct ROOM_LIST_RESPONSE_PACKET : PACKET_HEADER
 {
     UINT16 Result;
     UINT8 Count;
-    PUBLIC_ROOM_INFO Rooms[MAX_MATCH_ROOMS];
+    ROOM_LISTING_INFO Rooms[MAX_MATCH_ROOMS];
 };
 
-struct PUBLIC_ROOM_JOIN_PACKET : PACKET_HEADER
+struct LISTED_ROOM_JOIN_PACKET : PACKET_HEADER
 {
     UINT32 ListingId;
+    char Password[MAX_ROOM_PASSWORD_BYTES + 1];
 };
 
-struct PUBLIC_ROOM_REJECTED_PACKET : PACKET_HEADER
+struct LISTED_ROOM_REJECTED_PACKET : PACKET_HEADER
 {
     UINT16 Result;
+};
+
+enum class CancelReason : UINT8 { Left = 0, OpponentLeft = 1, ReadyTimeout = 2 };
+
+struct MATCH_CANCELLED_PACKET : MATCH_STARTED_PACKET
+{
+    CancelReason Reason;
 };
 
 struct VOLLEYBALL_READY_PACKET : PACKET_HEADER
@@ -265,11 +285,13 @@ static_assert(sizeof(VOLLEYBALL_STATE_PACKET) == 5 + 104);
 static_assert(sizeof(ROOM_CHAT_REQUEST_PACKET) == 262);
 static_assert(sizeof(ROOM_CHAT_RESPONSE_PACKET) == 7);
 static_assert(sizeof(ROOM_CHAT_NOTIFY_PACKET) == 295);
+static_assert(sizeof(MATCH_CANCELLED_PACKET) == 43);
+static_assert(sizeof(ROOM_CREATE_REQUEST_PACKET) == 100);
 static_assert(sizeof(ROOM_CREATE_RESPONSE_PACKET) == 11);
-static_assert(sizeof(PUBLIC_ROOM_INFO) == 41);
-static_assert(sizeof(ROOM_LIST_RESPONSE_PACKET) == 8 + MAX_MATCH_ROOMS * 41);
-static_assert(sizeof(PUBLIC_ROOM_JOIN_PACKET) == 9);
-static_assert(sizeof(PUBLIC_ROOM_REJECTED_PACKET) == 7);
+static_assert(sizeof(ROOM_LISTING_INFO) == 103);
+static_assert(sizeof(ROOM_LIST_RESPONSE_PACKET) == 8 + MAX_MATCH_ROOMS * 103);
+static_assert(sizeof(LISTED_ROOM_JOIN_PACKET) == 42);
+static_assert(sizeof(LISTED_ROOM_REJECTED_PACKET) == 7);
 static_assert(sizeof(PLAZA_PLAYER) == 38);
 static_assert(sizeof(PLAZA_INPUT_PACKET) == 7);
 static_assert(sizeof(PLAZA_SNAPSHOT_PACKET) == 6 + MAX_PLAZA_PLAYERS * 38);

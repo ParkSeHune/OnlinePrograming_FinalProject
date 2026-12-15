@@ -17,7 +17,7 @@ public sealed class PlazaClient : MonoBehaviour
     const ushort RegisterRequest = 203, RegisterResponse = 204;
     PlazaConnection link;
     AccountDialog form;
-    float accountDeadline;
+    float accountDeadline, roomDeadline;
     VolleyballMatch matchView;
     bool loadingCourt;
     string requestedMatch;
@@ -25,11 +25,13 @@ public sealed class PlazaClient : MonoBehaviour
     ChatPanel chat;
     string myId, opponent, currentMatch;
     bool inPlaza, waiting, hasAssignment, browsing, requestPending, listFailed;
+    bool hostingRoom;
     byte[] lastList;
     int side;
     uint volleySequence;
     Vector2Int lastDirection;
-    float refreshAt, nextListRefresh;
+    const float PlazaTickSeconds = 0.05f; // Plaza::Tick updates positions every 50 ms.
+    float refreshAt, nextListRefresh, earliestStop;
 
     void Start()
     {
@@ -56,9 +58,16 @@ public sealed class PlazaClient : MonoBehaviour
         ui.match.onClick.AddListener(ToggleQueue);
         ui.browse.onClick.AddListener(OpenList);
         ui.closeList.onClick.AddListener(CloseList);
-        ui.create.onClick.AddListener(CreateRoom);
-        ui.newRoom.onClick.AddListener(CreateRoom);
-        ui.cancelRoom.onClick.AddListener(() => { ui.cancelRoom.interactable = false; Send(215); });
+        ui.create.onClick.AddListener(OpenCreate);
+        ui.newRoom.onClick.AddListener(OpenCreate);
+        ui.roomDialog.Bind(ConfirmRoom, CloseRoomDialog);
+        ui.minimizeRoom.onClick.AddListener(() => ShowWaitingRoom(false));
+        ui.restoreRoom.onClick.AddListener(() => ShowWaitingRoom(true));
+        ui.cancelRoom.onClick.AddListener(() =>
+        {
+            ui.minimizeRoom.interactable = ui.cancelRoom.interactable = false;
+            Send(215);
+        });
         ui.logout.onClick.AddListener(() => Disconnect(""));
         ui.leave.onClick.AddListener(() => Send(215));
     }
@@ -114,6 +123,8 @@ public sealed class PlazaClient : MonoBehaviour
         bool registering = form == ui.registration;
         var connection = link = new PlazaConnection();
         accountDeadline = Time.unscaledTime + 12f;
+        // TMP only releases the IME while the submitted field is still interactable.
+        if (EventSystem.current) EventSystem.current.SetSelectedGameObject(null);
         form.Busy(true, registering ? "가입 중…" : "접속 중…");
         form.ClearSecrets();
         try
@@ -158,9 +169,28 @@ public sealed class PlazaClient : MonoBehaviour
         catch (IOException) { Disconnect("서버 연결이 끊겼습니다."); }
     }
 
+    // Hiding the window keeps the host's seat, avatar and plaza chat.
+    void ShowWaitingRoom(bool expanded)
+    {
+        if (!hostingRoom || !ui.cancelRoom.interactable) return;
+        if (expanded)
+        {
+            chat.EndTyping();
+            Move(Vector2Int.zero);
+        }
+        ui.ShowHosting(true, expanded);
+        ResetPlazaInput();
+    }
+
+    void EndHosting()
+    {
+        hostingRoom = false;
+        ui.ShowHosting(false, false);
+    }
+
     void ToggleQueue()
     {
-        if (!inPlaza || requestPending || browsing) return;
+        if (!inPlaza || hostingRoom || requestPending || browsing) return;
         SetPending(true);
         Send((ushort)(waiting ? 245 : 244));
     }
@@ -168,6 +198,7 @@ public sealed class PlazaClient : MonoBehaviour
     void SetPending(bool pending)
     {
         requestPending = pending;
+        if (!pending) roomDeadline = 0;
         ui.match.interactable = !pending;
         ui.create.interactable = !waiting && !pending;
         ui.browse.interactable = !waiting && !pending;
@@ -178,20 +209,20 @@ public sealed class PlazaClient : MonoBehaviour
 
     void OpenList()
     {
-        if (!inPlaza || waiting || requestPending) return;
+        if (!inPlaza || hostingRoom || waiting || requestPending) return;
         chat.EndTyping();
         browsing = true;
         ui.directory.SetActive(true);
         listFailed = false;
         ui.listMessage.color = new Color32(23, 100, 95, 255);
-        ui.listMessage.text = "공개방을 불러오는 중…";
+        ui.listMessage.text = "방 목록을 불러오는 중…";
         RefreshList();
     }
 
     void RefreshList()
     {
         nextListRefresh = Time.unscaledTime + 1.5f;
-        Send(252);
+        Send(RoomProtocol.List);
     }
 
     void CloseList()
@@ -202,18 +233,67 @@ public sealed class PlazaClient : MonoBehaviour
         lastList = null;
     }
 
-    void CreateRoom()
+    void OpenCreate()
     {
-        if (!inPlaza || waiting || requestPending) return;
-        SetPending(true);
-        Send(250);
+        if (!inPlaza || hostingRoom || waiting || requestPending || ui.roomDialog.Visible) return;
+        chat.EndTyping();
+        Move(Vector2Int.zero);
+        if (browsing) ui.directory.SetActive(false);
+        ui.roomDialog.ShowCreate(myId);
     }
 
-    void JoinRoom(uint listingId)
+    void JoinRoom(RoomProtocol.Row row)
     {
-        if (!browsing || requestPending || waiting) return;
+        if (!browsing || hostingRoom || requestPending || waiting || ui.roomDialog.Visible) return;
+        if (row.Locked)
+        {
+            ui.directory.SetActive(false);
+            ui.roomDialog.ShowJoin(row);
+        }
+        else SubmitRoom(RoomProtocol.Join, RoomProtocol.JoinBody(row.Id, ""));
+    }
+
+    void ConfirmRoom()
+    {
+        if (!inPlaza || hostingRoom || waiting || requestPending || !ui.roomDialog.TrySubmit(out var body)) return;
+        SubmitRoom(ui.roomDialog.Creating ? RoomProtocol.Create : RoomProtocol.Join, body);
+    }
+
+    void SubmitRoom(ushort action, byte[] body)
+    {
         SetPending(true);
-        Send(254, BitConverter.GetBytes(listingId));
+        roomDeadline = Time.unscaledTime + 10f;
+        try { Send(action, body); }
+        finally { Array.Clear(body, 0, body.Length); }
+    }
+
+    void CloseRoomDialog()
+    {
+        if (requestPending) return;
+        ui.roomDialog.Hide();
+        if (browsing)
+        {
+            ui.directory.SetActive(true);
+            RefreshList();
+        }
+        else ResetPlazaInput();
+    }
+
+    void CancelMatch(byte[] body)
+    {
+        if (currentMatch == null || ReadString(body, 0, 37) != currentMatch) return;
+        // The server already released both seats. Never echo a second leave request.
+        hasAssignment = false;
+        currentMatch = null;
+        chat.Close();
+        CloseCourt();
+        ui.arena.SetActive(false);
+        ui.Notice(body[37] switch
+        {
+            1 => "상대가 나가서 광장으로 돌아왔어요. 전적은 그대로예요.",
+            2 => "준비 시간이 지나 광장으로 돌아왔어요.",
+            _ => "경기에서 나왔어요. 전적은 그대로예요."
+        });
     }
 
     void RoomError(ushort code)
@@ -221,12 +301,24 @@ public sealed class PlazaClient : MonoBehaviour
         SetPending(false);
         string reason = code switch
         {
+            64 => "방 제목과 비밀번호를 확인해 주세요.",
+            65 => "비밀번호가 일치하지 않아요. 다시 입력해 주세요.",
             41 => "모든 방이 사용 중입니다. 잠시 후 다시 시도해 주세요.",
             62 => "이미 시작했거나 닫힌 방입니다. 다른 방을 선택해 주세요.",
             52 => "광장에서 매칭을 취소한 뒤 시도해 주세요.",
             _ => "방에 들어갈 수 없습니다. 다시 시도해 주세요."
         };
+        if (ui.roomDialog.Visible)
+        {
+            if (code != 62)
+            {
+                ui.roomDialog.Retry(reason);
+                return;
+            }
+            ui.roomDialog.Hide();
+        }
         if (!browsing) { ui.Notice(reason); return; }
+        ui.directory.SetActive(true);
         ui.listMessage.text = reason;
         listFailed = true;
         ui.listMessage.color = new Color32(154, 53, 41, 255);
@@ -235,10 +327,11 @@ public sealed class PlazaClient : MonoBehaviour
 
     void ShowRooms(byte[] body)
     {
-        if (BitConverter.ToUInt16(body, 0) != 0)
+        if (body.Length < 3 || body.Length != 3 + body[2] * RoomProtocol.RowSize ||
+            BitConverter.ToUInt16(body, 0) != 0)
         {
             CloseList();
-            ui.Notice("방 목록을 확인할 수 없습니다.");
+            ui.Notice("방 목록을 불러오지 못했어요. 서버 버전을 확인해 주세요.");
             return;
         }
         if (lastList != null && body.AsSpan().SequenceEqual(lastList)) return;
@@ -246,13 +339,12 @@ public sealed class PlazaClient : MonoBehaviour
         ui.ClearRooms();
         ui.emptyList.SetActive(body[2] == 0);
         if (!listFailed)
-            ui.listMessage.text = body[2] == 0 ? "공개방을 만들어 상대를 기다려 보세요." :
-                "방장을 포함해 2명이 모이면 바로 경기가 시작됩니다.";
-        for (int offset = 3; offset < body.Length; offset += 41)
+            ui.listMessage.text = body[2] == 0 ? "방을 만들어 상대를 기다려 보세요." :
+                "잠금 표시가 있는 방은 비밀번호가 필요해요.";
+        for (int offset = 3; offset < body.Length; offset += RoomProtocol.RowSize)
         {
-            uint listingId = BitConverter.ToUInt32(body, offset);
-            int number = BitConverter.ToInt32(body, offset + 4) + 1;
-            ui.AddRoom(number, ReadString(body, offset + 8), () => JoinRoom(listingId));
+            var row = new RoomProtocol.Row(body, offset);
+            ui.AddRoom(row, () => JoinRoom(row));
         }
     }
 
@@ -262,12 +354,19 @@ public sealed class PlazaClient : MonoBehaviour
         {
             if (ui.guide.activeSelf) ui.guide.SetActive(false);
             else if (form) BackToTitle();
+            else if (ui.roomDialog.Visible) CloseRoomDialog();
             else if (browsing && !requestPending) CloseList();
+            else if (ui.hosting.activeSelf) ShowWaitingRoom(false);
             else if (inPlaza) chat.HandleEscape();
             else if (ui.title.activeSelf) ShowQuit(!ui.quitDialog.activeSelf);
         }
         if (form && link == null && Input.GetKeyDown(KeyCode.Tab)) form.NextField();
         if (link == null) return;
+        if (roomDeadline > 0f && Time.unscaledTime >= roomDeadline)
+        {
+            Disconnect("방 요청이 지연돼요. 서버 버전을 확인한 뒤 다시 접속해 주세요.");
+            return;
+        }
         if (accountDeadline > 0f && Time.unscaledTime >= accountDeadline)
         {
             Disconnect(form == ui.registration ? "가입 응답이 늦어지고 있어요. 로그인으로 가입 여부를 확인해 주세요." :
@@ -280,31 +379,65 @@ public sealed class PlazaClient : MonoBehaviour
             Disconnect("서버 연결이 끊겼습니다.");
             return;
         }
-        if (!inPlaza || matchView || loadingCourt) return;
+        if (!inPlaza || matchView || loadingCourt || ui.hosting.activeSelf) return;
+        if (ui.roomDialog.Visible)
+        {
+            if (Input.GetKeyDown(KeyCode.Tab) && ui.roomDialog.Private && ui.roomDialog.Creating && !requestPending)
+            {
+                var dialog = ui.roomDialog;
+                (dialog.title.isFocused ? dialog.password : dialog.title).ActivateInputField();
+            }
+            return;
+        }
         if (browsing && !requestPending && Time.unscaledTime >= nextListRefresh) RefreshList();
         
         ReadPlazaInput();
     }
 
+    static bool Pressed(KeyCode key) => Input.GetKey(key) || Input.GetKeyDown(key);
+
     void ReadPlazaInput()
     {
-        Vector2Int direction = Vector2Int.zero;
-        if (Application.isFocused && !browsing && !chat.Typing)
+        if (!Application.isFocused || browsing || chat.Typing)
         {
-            if (Input.GetKey(KeyCode.LeftArrow) || Input.GetKey(KeyCode.A)) direction.x--;
-            if (Input.GetKey(KeyCode.RightArrow) || Input.GetKey(KeyCode.D)) direction.x++;
-            if (Input.GetKey(KeyCode.UpArrow) || Input.GetKey(KeyCode.W)) direction.y++;
-            if (Input.GetKey(KeyCode.DownArrow) || Input.GetKey(KeyCode.S)) direction.y--;
+            Move(Vector2Int.zero);
+            return;
         }
+
+        // A Korean IME can consume letter keys after login. TMP enables it again on text focus.
+        if (Input.imeCompositionMode != IMECompositionMode.Off)
+            Input.imeCompositionMode = IMECompositionMode.Off;
+
+        Vector2Int direction = Vector2Int.zero;
+        if (Pressed(KeyCode.LeftArrow) || Pressed(KeyCode.A)) direction.x--;
+        if (Pressed(KeyCode.RightArrow) || Pressed(KeyCode.D)) direction.x++;
+        if (Pressed(KeyCode.UpArrow) || Pressed(KeyCode.W)) direction.y++;
+        if (Pressed(KeyCode.DownArrow) || Pressed(KeyCode.S)) direction.y--;
+
+        // A tap and its release can reach the server before its next position update.
+        if (direction != Vector2Int.zero && direction != lastDirection)
+            earliestStop = Time.unscaledTime + PlazaTickSeconds;
+        if (direction == Vector2Int.zero && Time.unscaledTime < earliestStop) return;
         Move(direction);
     }
 
     void OnApplicationFocus(bool focused)
     {
         if (!inPlaza || matchView || loadingCourt) return;
-        if (!focused) Move(Vector2Int.zero);
-        else ResetPlazaInput();
         UpdateMoveHint(focused);
+        if (ui.roomDialog.Visible) return;
+        if (!focused)
+        {
+            ReleaseMovementIme();
+            Move(Vector2Int.zero);
+        }
+        else ResetPlazaInput();
+    }
+
+    static void ReleaseMovementIme()
+    {
+        if (Input.imeCompositionMode == IMECompositionMode.Off)
+            Input.imeCompositionMode = IMECompositionMode.Auto;
     }
 
     void UpdateMoveHint(bool focused)
@@ -315,7 +448,7 @@ public sealed class PlazaClient : MonoBehaviour
     void ResetPlazaInput()
     {
         lastDirection = Vector2Int.zero;
-        refreshAt = 0f;
+        refreshAt = earliestStop = 0f;
         if (!chat.Typing && EventSystem.current)
             EventSystem.current.SetSelectedGameObject(null);
     }
@@ -346,11 +479,21 @@ public sealed class PlazaClient : MonoBehaviour
                     ? $"{BitConverter.ToUInt32(body, 2)}승  {BitConverter.ToUInt32(body, 6)}패" : "전적 조회 실패";
                 break;
             case 216 when length == 2:
-                if (BitConverter.ToUInt16(body, 0) != 0) ui.cancelRoom.interactable = true;
+                if (BitConverter.ToUInt16(body, 0) != 0 && hostingRoom)
+                    ui.minimizeRoom.interactable = ui.cancelRoom.interactable = true;
                 break;
             case 241 when length == 2:
                 if (BitConverter.ToUInt16(body, 0) != 0) { Disconnect("광장에 입장할 수 없습니다."); return; }
-                if (inPlaza) return;
+                if (inPlaza)
+                {
+                    if (hostingRoom)
+                    {
+                        EndHosting();
+                        ResetPlazaInput();
+                        ui.Notice("방을 닫았어요.");
+                    }
+                    return;
+                }
                 // A partner left or the vote expired. Keep the result until dismissed.
                 bool readingResult = matchView && matchView.ShowingResult;
                 if (readingResult) matchView.EndRematch();
@@ -362,7 +505,6 @@ public sealed class PlazaClient : MonoBehaviour
                 ui.title.SetActive(false);
                 accountDeadline = 0f;
                 ui.arena.SetActive(false);
-                ui.hosting.SetActive(false);
                 if (!readingResult) ShowPlaza();
                 SetWaiting(false);
                 break;
@@ -388,7 +530,6 @@ public sealed class PlazaClient : MonoBehaviour
                 currentMatch = matchId;
                 ClearField();
                 ui.Notice("");
-                ui.hosting.SetActive(false);
                 ui.arena.SetActive(true);
                 ui.roster.text = side == 0 ? $"{myId}   vs   {opponent}" : $"{opponent}   vs   {myId}";
                 ui.matchId.text = currentMatch;
@@ -405,23 +546,30 @@ public sealed class PlazaClient : MonoBehaviour
             case VolleyballProtocol.State:
                 ReceiveVolleyball(body);
                 break;
-            case 248 when length == 37:
-                if (ReadString(body, 0, 37) == currentMatch) ui.Notice("경기 취소 · 전적 변동 없음");
+            case 248 when length == 38:
+                CancelMatch(body);
                 break;
-            case 251 when inPlaza && length == 6:
+            case RoomProtocol.Created when inPlaza && length == 6:
                 ushort createResult = BitConverter.ToUInt16(body, 0);
                 if (createResult != 0) { RoomError(createResult); return; }
-                ClearField();
+                string kind = ui.roomDialog.Private ? "비밀방" : "공개방";
+                ui.pendingTitle.text = ui.roomTitle.text = ui.roomDialog.RoomTitle;
+                ui.roomDialog.Hide();
+                CloseList();
+                SetPending(false);
                 ui.Notice("");
-                ui.hostRoom.text = $"공개방 {BitConverter.ToInt32(body, 2) + 1:00}    /    1명 참여 중 · 정원 2명";
+                string roomNumber = $"{kind}  {BitConverter.ToInt32(body, 2) + 1:00}";
+                ui.hostRoom.text = $"{roomNumber}    ·    1 / 2";
+                ui.pendingInfo.text = $"{roomNumber}   ·   대기 중  1 / 2";
                 ui.hostName.text = myId + "  ·  방장";
-                ui.cancelRoom.interactable = true;
-                ui.hosting.SetActive(true);
+                ui.minimizeRoom.interactable = ui.cancelRoom.interactable = true;
+                hostingRoom = true;
+                ShowWaitingRoom(true);
                 break;
-            case 253 when browsing && length >= 3 && length == 3 + body[2] * 41:
+            case RoomProtocol.Listings when browsing && !ui.roomDialog.Visible && !requestPending:
                 ShowRooms(body);
                 break;
-            case 255 when inPlaza && length == 2:
+            case RoomProtocol.Rejected when inPlaza && length == 2:
                 RoomError(BitConverter.ToUInt16(body, 0));
                 break;
             case 233 when length == 72:
@@ -575,7 +723,11 @@ public sealed class PlazaClient : MonoBehaviour
 
     void ClearField()
     {
+        roomDeadline = 0;
+        EndHosting();
+        ui.roomDialog.Hide();
         chat.Close();
+        if (inPlaza) ReleaseMovementIme();
         CloseList();
         inPlaza = false;
         foreach (var avatar in avatars.Values) Destroy(avatar.gameObject);
@@ -592,7 +744,6 @@ public sealed class PlazaClient : MonoBehaviour
         hasAssignment = false;
         ClearField();
         ui.arena.SetActive(false);
-        ui.hosting.SetActive(false);
         accountDeadline = 0f;
         if (message.Length == 0) BackToTitle();
         else
@@ -605,6 +756,7 @@ public sealed class PlazaClient : MonoBehaviour
 
     void OnDestroy()
     {
+        if (inPlaza) ReleaseMovementIme();
         link?.Dispose();
         link = null;
     }

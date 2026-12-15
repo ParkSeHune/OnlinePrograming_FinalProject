@@ -8,6 +8,7 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 
@@ -51,12 +52,22 @@ private:
     void ReadRecord(UINT32 client);
     void ProcessRedisResult(const RedisTask& task);
     void EnterPlaza(UINT32 client);
+    bool CanChooseRoom(UINT32 client);
     void SetWaiting(UINT32 client, bool waiting);
-    void CreateRoom(UINT32 client);
+    struct Listing {
+        Room* room;
+        std::string title;
+        bool locked;
+        std::array<unsigned char, 16> salt{};
+        std::array<unsigned char, 32> digest{};
+        bool SetPassword(std::string_view password);
+        bool Accepts(std::string_view password) const;
+    };
+    void CreateRoom(UINT32 client, const ROOM_CREATE_REQUEST_PACKET& request);
     void ListRooms(UINT32 client);
-    void JoinPublicRoom(UINT32 client, UINT32 listingId);
+    void JoinListedRoom(UINT32 client, const LISTED_ROOM_JOIN_PACKET& request);
     bool FillRoom(Room& room, UINT32 guest);
-    bool IsPublicRoom(int number) const;
+    bool IsListedRoom(int number) const;
     void OnRoomLeave(int room, UINT32 client, bool disconnected);
     void PairWaitingPlayers();
     bool StartMatch(Room& room, bool fromPlaza);
@@ -64,7 +75,7 @@ private:
     void RequestRematch(const std::string& id, Match& match, int side);
     void TickVolleyball();
     void SendVolleyballState(const std::string& id, const Match& match);
-    void LeaveMatch(int room, int disconnected = -1);
+    void LeaveMatch(int room, int leavingClient = -1, bool disconnected = false);
     void ReturnToPlaza(Match& match, int disconnected = -1);
     void SaveMatch(const std::string& id, const std::string& winner);
     void ClearConnectionInfo(INT32 client);
@@ -72,7 +83,7 @@ private:
     RoomManager rooms_;
     Plaza plaza_;
     // Only one-person waiting rooms are listed. Reusing a room number creates a new ID.
-    std::map<UINT32, Room*> openRooms_;
+    std::map<UINT32, Listing> openRooms_;
     UINT32 nextListingId_ = 0;
     RedisManager redis_;
     UINT64 nextSession_ = 0;

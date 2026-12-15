@@ -22,9 +22,12 @@ public sealed class SkycourtUI : MonoBehaviour
     public PlazaArt avatarPrefab;
     public ChatPanel chat;
 
-    [Header("Public rooms")]
+    [Header("Rooms")]
+    public RoomDialog roomDialog;
+    public TMP_Text roomTitle;
     public GameObject directory, hosting, emptyList;
-    public Button newRoom, closeList, cancelRoom;
+    public Button newRoom, closeList, cancelRoom, minimizeRoom, restoreRoom;
+    public TMP_Text pendingTitle, pendingInfo;
     public TMP_Text listMessage, hostRoom, hostName;
     public ScrollRect roomList;
     public CanvasGroup roomActions;
@@ -48,6 +51,15 @@ public sealed class SkycourtUI : MonoBehaviour
         matchLabel.color = waiting ? Color.white : new Color32(66, 43, 26, 255);
     }
 
+    public void ShowHosting(bool active, bool expanded)
+    {
+        hosting.SetActive(active && expanded);
+        restoreRoom.gameObject.SetActive(active && !expanded);
+        match.gameObject.SetActive(!active);
+        browse.gameObject.SetActive(!active);
+        create.gameObject.SetActive(!active);
+    }
+
     public void ClearRooms()
     {
         foreach (Transform child in roomList.content)
@@ -58,11 +70,13 @@ public sealed class SkycourtUI : MonoBehaviour
         emptyList.SetActive(false);
     }
 
-    public void AddRoom(int number, string host, Action onJoin)
+    internal void AddRoom(RoomProtocol.Row row, Action onJoin)
     {
         var item = Instantiate(rowPrefab, roomList.content);
-        item.number.text = $"방 {number:00}";
-        item.host.text = host;
+        item.number.text = $"방 {row.Number:00}";
+        item.host.text = "방장  " + row.Host;
+        item.title.text = row.Title;
+        item.lockIcon.SetActive(row.Locked);
         item.join.onClick.AddListener(() => onJoin());
     }
 }

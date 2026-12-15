@@ -2,6 +2,7 @@ using System;
 using System.Text;
 using TMPro;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 public sealed class AccountDialog : MonoBehaviour
@@ -10,8 +11,16 @@ public sealed class AccountDialog : MonoBehaviour
     public TMP_Text message;
     public Button submit, close, switchMode;
 
+    AccountImeInput ime;
+
     public void Bind(Action send, Action cancel)
     {
+        ime = gameObject.AddComponent<AccountImeInput>();
+        BindInput(address);
+        BindInput(account);
+        BindInput(password);
+        if (confirmation) BindInput(confirmation);
+
         submit.onClick.AddListener(() => send());
         close.onClick.AddListener(() => cancel());
         address.onSubmit.AddListener(_ => { if (!address.wasCanceled) account.ActivateInputField(); });
@@ -26,8 +35,28 @@ public sealed class AccountDialog : MonoBehaviour
             confirmation.onSubmit.AddListener(_ => { if (!confirmation.wasCanceled) send(); });
     }
 
+    // TMP reads the same IME composition string for every writable field, even without focus.
+    void BindInput(TMP_InputField field)
+    {
+        field.readOnly = true;
+        field.onSelect.AddListener(_ =>
+        {
+            ime.BeginFocus();
+            field.readOnly = false;
+        });
+        field.onDeselect.AddListener(_ =>
+        {
+            field.readOnly = true;
+            field.ForceLabelUpdate();
+        });
+    }
+
     public void Show(string text = "")
     {
+        var events = EventSystem.current;
+        if (events) events.SetSelectedGameObject(null);
+        address.readOnly = account.readOnly = password.readOnly = true;
+        if (confirmation) confirmation.readOnly = true;
         ClearSecrets();
         gameObject.SetActive(true);
         Busy(false, text);
