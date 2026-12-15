@@ -75,6 +75,13 @@ public:
         dirty_ = true;
     }
 
+    bool FirstWaiting(UINT32& client) const
+    {
+        if (waiting_.empty()) return false;
+        client = waiting_.front();
+        return true;
+    }
+
     bool NextPair(UINT32& first, UINT32& second) const
     {
         if (waiting_.size() < 2) return false;

@@ -5,6 +5,7 @@
 #include <atomic>
 #include <array>
 #include <deque>
+#include <map>
 #include <thread>
 #include <unordered_map>
 
@@ -29,8 +30,8 @@ private:
     struct PlayerSlot { UINT32 client; UINT64 session; std::string id; };
     struct Match {
         int room;
-        bool automatic;
-        std::array<PlayerSlot,2> players;
+        bool fromPlaza;
+        std::array<PlayerSlot, ROOM_CAPACITY> players;
         std::string winner;
         bool saving = false;
     };
@@ -46,8 +47,14 @@ private:
     void ProcessRedisResult(const RedisTask& task);
     void EnterPlaza(UINT32 client);
     void SetWaiting(UINT32 client, bool waiting);
+    void CreateRoom(UINT32 client);
+    void ListRooms(UINT32 client);
+    void JoinPublicRoom(UINT32 client, UINT32 listingId);
+    bool FillRoom(Room& room, UINT32 guest);
+    bool IsPublicRoom(int number) const;
+    void OnRoomLeave(int room, UINT32 client, bool disconnected);
     void PairWaitingPlayers();
-    bool StartMatch(Room& room, bool automatic);
+    bool StartMatch(Room& room, bool fromPlaza);
     void LeaveMatch(int room, int disconnected = -1);
     void ReturnToPlaza(Match& match, int disconnected = -1);
     void SaveMatch(const std::string& id, const std::string& winner);
@@ -55,6 +62,9 @@ private:
     UserManager users_;
     RoomManager rooms_;
     Plaza plaza_;
+    // Only one-person waiting rooms are listed. Reusing a room number creates a new ID.
+    std::map<UINT32, Room*> openRooms_;
+    UINT32 nextListingId_ = 0;
     RedisManager redis_;
     UINT64 nextSession_ = 0;
     std::unordered_map<std::string, Match> matches_;

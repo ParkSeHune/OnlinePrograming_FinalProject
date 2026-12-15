@@ -47,6 +47,12 @@ enum class  PACKET_ID : UINT16
     QUEUE_STATE = 246,
     MATCH_ASSIGNMENT = 247,
     MATCH_CANCELLED = 248,
+    ROOM_CREATE_REQUEST = 250,
+    ROOM_CREATE_RESPONSE = 251,
+    ROOM_LIST_REQUEST = 252,
+    ROOM_LIST_RESPONSE = 253,
+    PUBLIC_ROOM_JOIN = 254,
+    PUBLIC_ROOM_REJECTED = 255,
 };
 
 
@@ -162,6 +168,8 @@ struct PLAZA_PLAYER
 
 // Only the first Count players are transmitted.
 constexpr int MAX_PLAZA_PLAYERS = 20;
+constexpr int ROOM_CAPACITY = 2;
+constexpr int MAX_MATCH_ROOMS = MAX_PLAZA_PLAYERS / ROOM_CAPACITY;
 struct PLAZA_SNAPSHOT_PACKET : PACKET_HEADER
 {
     UINT8 Count;
@@ -181,6 +189,41 @@ struct MATCH_ASSIGNMENT_PACKET : PACKET_HEADER
     char OpponentId[MAX_USER_ID_LEN + 1];
 };
 
+struct ROOM_CREATE_RESPONSE_PACKET : PACKET_HEADER
+{
+    UINT16 Result;
+    INT32 RoomNumber;
+};
+
+struct PUBLIC_ROOM_INFO
+{
+    UINT32 ListingId;
+    INT32 RoomNumber;
+    char HostId[MAX_USER_ID_LEN + 1];
+};
+
+struct ROOM_LIST_RESPONSE_PACKET : PACKET_HEADER
+{
+    UINT16 Result;
+    UINT8 Count;
+    PUBLIC_ROOM_INFO Rooms[MAX_MATCH_ROOMS];
+};
+
+struct PUBLIC_ROOM_JOIN_PACKET : PACKET_HEADER
+{
+    UINT32 ListingId;
+};
+
+struct PUBLIC_ROOM_REJECTED_PACKET : PACKET_HEADER
+{
+    UINT16 Result;
+};
+
+static_assert(sizeof(ROOM_CREATE_RESPONSE_PACKET) == 11);
+static_assert(sizeof(PUBLIC_ROOM_INFO) == 41);
+static_assert(sizeof(ROOM_LIST_RESPONSE_PACKET) == 8 + MAX_MATCH_ROOMS * 41);
+static_assert(sizeof(PUBLIC_ROOM_JOIN_PACKET) == 9);
+static_assert(sizeof(PUBLIC_ROOM_REJECTED_PACKET) == 7);
 static_assert(sizeof(PLAZA_PLAYER) == 38);
 static_assert(sizeof(PLAZA_INPUT_PACKET) == 7);
 static_assert(sizeof(PLAZA_SNAPSHOT_PACKET) == 6 + MAX_PLAZA_PLAYERS * 38);

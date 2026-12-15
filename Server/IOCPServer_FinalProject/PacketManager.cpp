@@ -19,7 +19,7 @@ void PacketManager::Init(UINT32 maxClient)
 {
     users_.Init(maxClient);
     rooms_.SendPacketFunc = SendPacketFunc;
-    rooms_.Init(0, 10, 2);
+    rooms_.Init(0, MAX_MATCH_ROOMS, ROOM_CAPACITY);
     buffers_.resize(maxClient);
     invalidStream_.resize(maxClient);
 }
@@ -137,6 +137,19 @@ void PacketManager::ProcessBytes(UINT32 client, const std::vector<char>& bytes)
             if (header.PacketLength == sizeof(header))
                 SetWaiting(client, header.PacketId == static_cast<UINT16>(PACKET_ID::QUEUE_JOIN));
             break;
+        case PACKET_ID::ROOM_CREATE_REQUEST:
+            if (header.PacketLength == sizeof(header)) CreateRoom(client);
+            break;
+        case PACKET_ID::ROOM_LIST_REQUEST:
+            if (header.PacketLength == sizeof(header)) ListRooms(client);
+            break;
+        case PACKET_ID::PUBLIC_ROOM_JOIN:
+            if (header.PacketLength == sizeof(PUBLIC_ROOM_JOIN_PACKET)) {
+                PUBLIC_ROOM_JOIN_PACKET request;
+                memcpy(&request, data, sizeof(request));
+                JoinPublicRoom(client, request.ListingId);
+            }
+            break;
         }
         offset += header.PacketLength;
     }
@@ -150,7 +163,7 @@ void PacketManager::ClearConnectionInfo(INT32 client)
     if (user->GetDomainState() == User::DOMAIN_STATE::ROOM) {
         const int room = user->GetCurrentRoom();
         rooms_.LeaveUser(room, user);
-        LeaveMatch(room, client);
+        OnRoomLeave(room, client, true);
     }
     if (user->GetDomainState() != User::DOMAIN_STATE::NONE) users_.DeleteUserInfo(user);
     else user->Clear();
@@ -220,37 +233,121 @@ void PacketManager::SetWaiting(UINT32 client, bool waiting)
     SendPacketFunc(client, sizeof(response), reinterpret_cast<char*>(&response));
 }
 
+void PacketManager::CreateRoom(UINT32 client)
+{
+    auto reply = MakePacket<ROOM_CREATE_RESPONSE_PACKET>(PACKET_ID::ROOM_CREATE_RESPONSE);
+    reply.RoomNumber = -1;
+    if (!plaza_.Contains(client) || plaza_.Waiting(client)) {
+        reply.Result = static_cast<UINT16>(ERROR_CODE::ENTER_ROOM_INVALID_USER_STATUS);
+    } else if (auto room = rooms_.FindEmptyRoom()) {
+        reply.Result = room->EnterUser(users_.GetUserByConnIdx(client));
+        if (reply.Result == 0) {
+            plaza_.Leave(client);
+            reply.RoomNumber = room->GetRoomNumber();
+            openRooms_.emplace(++nextListingId_, room);
+        }
+    } else {
+        reply.Result = static_cast<UINT16>(ERROR_CODE::NEW_ROOM_USED_ALL_OBJ);
+    }
+    SendPacketFunc(client, sizeof(reply), reinterpret_cast<char*>(&reply));
+}
+
+void PacketManager::ListRooms(UINT32 client)
+{
+    auto reply = MakePacket<ROOM_LIST_RESPONSE_PACKET>(PACKET_ID::ROOM_LIST_RESPONSE);
+    if (!plaza_.Contains(client)) {
+        reply.Result = static_cast<UINT16>(ERROR_CODE::ENTER_ROOM_INVALID_USER_STATUS);
+    } else {
+        for (const auto& [id, room] : openRooms_) {
+            auto& row = reply.Rooms[reply.Count++];
+            row.ListingId = id;
+            row.RoomNumber = room->GetRoomNumber();
+            room->Players().front()->GetUserId().copy(row.HostId, MAX_USER_ID_LEN);
+        }
+    }
+    reply.PacketLength = static_cast<UINT16>(sizeof(reply) - (MAX_MATCH_ROOMS - reply.Count) * sizeof(PUBLIC_ROOM_INFO));
+    SendPacketFunc(client, reply.PacketLength, reinterpret_cast<char*>(&reply));
+}
+
+bool PacketManager::IsPublicRoom(int number) const
+{
+    return std::any_of(openRooms_.begin(), openRooms_.end(), [number](const auto& entry) {
+        return entry.second->GetRoomNumber() == number;
+    });
+}
+
+void PacketManager::OnRoomLeave(int room, UINT32 client, bool disconnected)
+{
+    const auto closed = std::erase_if(openRooms_, [room](const auto& entry) {
+        return entry.second->GetRoomNumber() == room;
+    });
+    if (closed) {
+        if (!disconnected) EnterPlaza(client);
+        return;
+    }
+    LeaveMatch(room, disconnected ? static_cast<int>(client) : -1);
+}
+
+// Direct joins and queue assignments claim the second seat on the same game thread.
+bool PacketManager::FillRoom(Room& room, UINT32 guest)
+{
+    auto user = users_.GetUserByConnIdx(guest);
+    if (room.GetCurrentUserCount() != 1 || room.EnterUser(user) != 0) return false;
+    if (!StartMatch(room, true)) {
+        room.LeaveUser(user);
+        return false;
+    }
+    plaza_.Leave(guest);
+    return true;
+}
+
+void PacketManager::JoinPublicRoom(UINT32 client, UINT32 listingId)
+{
+    auto reply = MakePacket<PUBLIC_ROOM_REJECTED_PACKET>(PACKET_ID::PUBLIC_ROOM_REJECTED);
+    auto it = openRooms_.find(listingId);
+    if (!plaza_.Contains(client) || plaza_.Waiting(client)) {
+        reply.Result = static_cast<UINT16>(ERROR_CODE::ENTER_ROOM_INVALID_USER_STATUS);
+    } else if (it == openRooms_.end()) {
+        reply.Result = static_cast<UINT16>(ERROR_CODE::ROOM_NOT_USED);
+    } else if (FillRoom(*it->second, client)) {
+        openRooms_.erase(it);
+        return; // Assignment and match ID are the success response.
+    } else {
+        reply.Result = static_cast<UINT16>(ERROR_CODE::NEW_ROOM_FAIL_ENTER);
+    }
+    SendPacketFunc(client, sizeof(reply), reinterpret_cast<char*>(&reply));
+}
+
 void PacketManager::PairWaitingPlayers()
 {
     UINT32 first, second;
-    if (!plaza_.NextPair(first, second)) return;
-    for (UINT i = 0; i < rooms_.GetMaxRoomCount(); ++i) {
-        auto room = rooms_.GetRoomByNumber(i);
-        if (room->GetCurrentUserCount() != 0) continue;
-        auto left = users_.GetUserByConnIdx(first);
-        auto right = users_.GetUserByConnIdx(second);
-        if (room->EnterUser(left) != 0) return;
-        if (room->EnterUser(right) != 0 || !StartMatch(*room, true)) {
-            room->LeaveUser(left);
-            room->LeaveUser(right);
+    while (!openRooms_.empty() && plaza_.FirstWaiting(first)) {
+        auto oldest = openRooms_.begin();
+        if (!FillRoom(*oldest->second, first)) return;
+        openRooms_.erase(oldest);
+    }
+    while (plaza_.NextPair(first, second)) {
+        auto room = rooms_.FindEmptyRoom();
+        auto host = users_.GetUserByConnIdx(first);
+        if (!room || room->EnterUser(host) != 0) return;
+        if (!FillRoom(*room, second)) {
+            room->LeaveUser(host);
             return;
         }
         plaza_.Leave(first);
-        plaza_.Leave(second);
-        if (!plaza_.NextPair(first, second)) return;
     }
 }
 
-bool PacketManager::StartMatch(Room& room, bool automatic)
+bool PacketManager::StartMatch(Room& room, bool fromPlaza)
 {
-    if (room.GetCurrentUserCount() != 2) return false;
+    if (room.GetCurrentUserCount() != ROOM_CAPACITY) return false;
     GUID guid;
     if (FAILED(CoCreateGuid(&guid))) return false;
     wchar_t text[39]{};
     StringFromGUID2(guid, text, 39);
     std::string id(36, 0);
     for (size_t i = 0; i < id.size(); ++i) id[i] = static_cast<char>(text[i+1]);
-    Match match{room.GetRoomNumber(), automatic};
+    Match match{room.GetRoomNumber(), fromPlaza};
     size_t index = 0;
     for (auto user : room.Players())
         match.players[index++] = {static_cast<UINT32>(user->GetNetConnIdx()), user->GetLoginRequestId(), user->GetUserId()};
@@ -259,7 +356,7 @@ bool PacketManager::StartMatch(Room& room, bool automatic)
     id.copy(packet.MatchId, sizeof(packet.MatchId) - 1);
     for (UINT8 side = 0; side < 2; ++side) {
         const auto& player = match.players[side];
-        if (automatic) {
+        if (fromPlaza) {
             auto info = MakePacket<MATCH_ASSIGNMENT_PACKET>(PACKET_ID::MATCH_ASSIGNMENT);
             info.RoomNumber = match.room;
             info.Side = side;
@@ -274,7 +371,7 @@ bool PacketManager::StartMatch(Room& room, bool automatic)
 
 void PacketManager::ReturnToPlaza(Match& match, int disconnected)
 {
-    if (!match.automatic || match.room < 0) return;
+    if (!match.fromPlaza || match.room < 0) return;
     for (const auto& slot : match.players) {
         if (static_cast<int>(slot.client) == disconnected) continue;
         auto user = users_.GetUserByConnIdx(slot.client);
@@ -291,7 +388,7 @@ void PacketManager::LeaveMatch(int room, int disconnected)
     for (auto it = matches_.begin(); it != matches_.end(); ++it) {
         auto& match = it->second;
         if (match.room != room) continue;
-        if (match.automatic && match.winner.empty()) {
+        if (match.fromPlaza && match.winner.empty()) {
             auto packet = MakePacket<MATCH_STARTED_PACKET>(PACKET_ID::MATCH_CANCELLED);
             it->first.copy(packet.MatchId, sizeof(packet.MatchId) - 1);
             for (const auto& slot : match.players)
@@ -388,7 +485,7 @@ void PacketManager::ProcessEnterRoom(UINT32 clientIndex_, UINT16 packetSize_, ch
 	roomEnterResPacket.PacketId = (UINT16)PACKET_ID::ROOM_ENTER_RESPONSE;
 	roomEnterResPacket.PacketLength = sizeof(ROOM_ENTER_RESPONSE_PACKET);
 				
-	roomEnterResPacket.Result = plaza_.Waiting(clientIndex_)
+	roomEnterResPacket.Result = plaza_.Waiting(clientIndex_) || IsPublicRoom(pRoomEnterReqPacket->RoomNumber)
         ? static_cast<INT16>(ERROR_CODE::ENTER_ROOM_INVALID_USER_STATUS)
         : rooms_.EnterUser(pRoomEnterReqPacket->RoomNumber, pReqUser);
 
@@ -418,7 +515,7 @@ void PacketManager::ProcessLeaveRoom(UINT32 clientIndex_, UINT16 packetSize_, ch
 				
 	roomLeaveResPacket.Result = rooms_.LeaveUser(roomNum, reqUser);
 	SendPacketFunc(clientIndex_, sizeof(ROOM_LEAVE_RESPONSE_PACKET), (char*)&roomLeaveResPacket);
-    if (roomLeaveResPacket.Result == 0) LeaveMatch(roomNum);
+    if (roomLeaveResPacket.Result == 0) OnRoomLeave(roomNum, clientIndex_, false);
 }
 
 
