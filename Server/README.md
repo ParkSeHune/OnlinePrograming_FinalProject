@@ -1,12 +1,20 @@
 # IOCPServer_FinalProject
 
-ChatServer Ver6 기반의 IOCP 서버가 로그인, 공용 광장, 1대1 매칭, 배구 경기와 전적 저장을 처리합니다. Unity는 TCP로 조작을 보내고 서버가 계산한 선수와 공의 위치, 점수를 표시합니다. Redis는 서버에서만 사용합니다.
+ChatServer Ver6 기반의 IOCP 서버가 회원가입, 로그인, 공용 광장, 1대1 매칭, 배구 경기와 전적 저장을 처리합니다. Unity는 TCP로 조작을 보내고 서버가 계산한 선수와 공의 위치, 점수를 표시합니다. Redis는 서버에서만 사용합니다.
 
 ## 실행
 
-1. 로컬 Redis 또는 Memurai를 실행합니다. 기본 Redis 포트는 6379입니다. Ver6 계정은 유저 ID를 키로 사용하는 문자열입니다. 실습 계정이 필요하면 Redis CLI에서 `SET volleyDemoA demo-pass NX`와 `SET volleyDemoB demo-pass NX`를 실행합니다. 이 형식은 강의의 평문 테스트 계정과 호환됩니다.
+1. 로컬 Redis 또는 Memurai를 실행합니다. 기본 Redis 포트는 `6379`이며 게임 서버와 같은 PC에서 실행해야 합니다. 플레이어 계정은 Unity에서 등록합니다.
 2. Visual Studio에서 `IOCPServer_FinalProject.slnx`를 열고 Debug / x64로 실행합니다. 강의 자료의 hiredis C 소스를 프로젝트에서 함께 컴파일합니다.
 3. 서버 기본 포트는 11021입니다. 포트를 지정하려면 `IOCPServer_FinalProject.exe <게임포트> <Redis포트>`로 실행합니다. 콘솔의 `quit`으로 종료합니다.
+
+## 회원가입과 로그인
+
+- Unity 메인 메뉴의 **회원가입**에서 게임 서버 주소와 계정을 입력하고 **가입하고 광장 입장**을 선택합니다. 서버는 `203` 요청을 처리한 뒤 `204`로 응답합니다. 성공하면 해당 연결이 인증되므로 클라이언트는 바로 광장 입장(`240`)과 전적 조회(`230`)를 요청합니다. 재접속은 **온라인 대전**에서 기존 로그인 패킷을 사용합니다.
+- 아이디와 비밀번호는 UTF-8 기준 각각 1~32바이트입니다. 신규 계정은 공백만 있는 값과 제어 문자를 거부합니다. 아이디 앞뒤 공백은 클라이언트가 제거하며 `volley:` 접두사는 경기 데이터 전용입니다. 비밀번호 확인은 클라이언트에서 비교하고 서버로 전송하지 않습니다.
+- 새 계정은 기존 실습과 동일하게 아이디를 Redis 키로 사용합니다. [RedisManager.cpp](IOCPServer_FinalProject/RedisManager.cpp)에서 [Windows CNG](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptderivekeypbkdf2)로 [PBKDF2-HMAC-SHA256](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)을 600,000회 적용합니다. 값은 형식 식별자, 무작위 솔트 16바이트, 해시 32바이트 순서의 바이너리 문자열입니다. [`SET NX`](https://redis.io/docs/latest/commands/set/)로 기존 키를 덮어쓰지 않습니다.
+- 예전 Ver6 실습용 평문 계정은 이전 형식으로 검증하며 자동 변환하지 않습니다. 현재 클라이언트와 IOCP 서버 사이는 암호화되지 않은 TCP이므로 실습용 비밀번호만 사용하세요.
+- 응답 코드 `0`은 성공, `31`은 이미 접속했거나 인증 요청이 진행 중인 경우, `33`은 로그인 정보 불일치, `34`는 중복 아이디, `35`는 잘못된 가입 정보, `92`는 저장소 또는 계정 처리 오류입니다.
 
 ## 광장과 2인 공개방
 
@@ -41,6 +49,7 @@ Ver6 TCP 헤더는 리틀 엔디언의 `길이(UInt16), 패킷 ID(UInt16), 타�
 | ID | 방향 | 헤더 뒤의 필드 | 전체 크기 |
 | --- | --- | --- | --- |
 | 201 / 202 | 로그인 요청 / 응답 | ID[33], PW[33] / 결과 UInt16 | 71 / 7바이트 |
+| 203 / 204 | 회원가입 요청 / 응답 | ID[33], PW[33] / 결과 UInt16 | 71 / 7바이트 |
 | 206 / 207 | 방 입장 요청 / 응답 | 방 번호 Int32 / 결과 Int16 | 9 / 7바이트 |
 | 215 / 216 | 경기장 퇴장 요청 / 응답 | 본문 없음 / 결과 Int16 | 5 / 7바이트 |
 | 221 / 222 / 223 | 경기 채팅 요청 / 응답 / 알림 | 메시지[257] / 결과 Int16 / ID[33], 메시지[257] | 262 / 7 / 295바이트 |

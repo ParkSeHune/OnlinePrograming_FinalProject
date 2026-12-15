@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using static PlazaConnection;
@@ -13,7 +12,11 @@ public sealed class PlazaClient : MonoBehaviour
     readonly Dictionary<string, PlazaArt> avatars = new();
     readonly HashSet<string> visible = new();
     readonly List<string> removed = new();
+    const ushort LoginRequest = 201, LoginResponse = 202;
+    const ushort RegisterRequest = 203, RegisterResponse = 204;
     PlazaConnection link;
+    AccountDialog form;
+    float accountDeadline;
     VolleyballMatch matchView;
     bool loadingCourt;
     string requestedMatch;
@@ -37,13 +40,14 @@ public sealed class PlazaClient : MonoBehaviour
         }
         chat = ui.chat;
         chat.Bind(Send);
-        ui.onlinePlay.onClick.AddListener(() => ShowLogin(""));
-        ui.closeLogin.onClick.AddListener(BackToTitle);
+        ui.onlinePlay.onClick.AddListener(() => OpenAccount(ui.loginDialog));
+        ui.signUp.onClick.AddListener(() => OpenAccount(ui.registration));
+        ui.loginDialog.switchMode.onClick.AddListener(() => OpenAccount(ui.registration));
+        ui.registration.switchMode.onClick.AddListener(() => OpenAccount(ui.loginDialog));
+        ui.loginDialog.Bind(SubmitAccount, BackToTitle);
+        ui.registration.Bind(SubmitAccount, BackToTitle);
         ui.howTo.onClick.AddListener(() => ui.guide.SetActive(true));
         ui.closeGuide.onClick.AddListener(() => ui.guide.SetActive(false));
-        ui.connect.onClick.AddListener(Login);
-        ui.password.onSubmit.AddListener(_ => { if (!ui.password.wasCanceled) Login(); });
-        ui.account.onSubmit.AddListener(_ => { if (!ui.account.wasCanceled) ui.password.ActivateInputField(); });
         ui.practice.onClick.AddListener(OpenPractice);
         ui.match.onClick.AddListener(ToggleQueue);
         ui.browse.onClick.AddListener(OpenList);
@@ -55,62 +59,75 @@ public sealed class PlazaClient : MonoBehaviour
         ui.leave.onClick.AddListener(() => Send(215));
     }
 
-    void ShowLogin(string message)
+    void OpenAccount(AccountDialog next)
     {
-        ui.title.SetActive(true);
-        ui.login.SetActive(true);
-        ui.error.text = message;
-        ui.account.ActivateInputField();
+        if (link != null) return;
+        CloseAccount();
+        form = next;
+        form.Show();
+    }
+
+    void CloseAccount()
+    {
+        if (!form) return;
+        var other = form == ui.loginDialog ? ui.registration : ui.loginDialog;
+        other.address.text = form.address.text;
+        other.account.text = form.account.text.Trim();
+        form.ClearSecrets();
+        form.gameObject.SetActive(false);
+        form = null;
     }
 
     void BackToTitle()
     {
         if (link != null) return;
-        ui.password.text = "";
-        ui.login.SetActive(false);
+        CloseAccount();
         ui.title.SetActive(true);
     }
 
-    void ConnectionButtons(bool enabled)
+    async void SubmitAccount()
     {
-        ui.connect.interactable = ui.closeLogin.interactable = enabled;
-        ui.account.interactable = ui.password.interactable = ui.address.interactable = enabled;
-    }
-
-    async void Login()
-    {
-        if (link != null) return;
-        string[] endpoint = ui.address.text.Trim().Split(':');
-        int port = 11021;
-        if (endpoint[0].Length == 0 || endpoint.Length > 2 ||
-            (endpoint.Length == 2 && (!int.TryParse(endpoint[1], out port) || port < 1 || port > 65535)))
-        {
-            ui.error.text = "서버 주소와 포트를 확인해 주세요.";
-            return;
-        }
-        myId = ui.account.text.Trim();
-        byte[] id = Encoding.UTF8.GetBytes(myId);
-        byte[] pw = Encoding.UTF8.GetBytes(ui.password.text);
-        if (id.Length == 0 || id.Length > 32 || pw.Length > 32 || pw.Length == 0)
-        {
-            ui.error.text = "아이디와 비밀번호는 각각 1~32바이트입니다.";
-            return;
-        }
-        var body = new byte[66];
-        id.CopyTo(body, 0);
-        pw.CopyTo(body, 33);
-        ConnectionButtons(false);
-        ui.error.text = "접속 중…";
+        if (link != null || !form || !form.TryRead(out var host, out var port, out var id, out var body)) return;
+        myId = id;
+        bool registering = form == ui.registration;
         var connection = link = new PlazaConnection();
+        accountDeadline = Time.unscaledTime + 12f;
+        form.Busy(true, registering ? "가입 중…" : "접속 중…");
+        form.ClearSecrets();
         try
         {
-            await connection.Connect(endpoint[0], port);
-            if (connection == link) Send(201, body);
+            await connection.Connect(host, port);
+            if (connection == link) Send(registering ? RegisterRequest : LoginRequest, body);
         }
         catch (Exception)
         {
             if (connection == link) Disconnect("서버 주소와 실행 상태를 확인해 주세요.");
         }
+        finally { Array.Clear(body, 0, body.Length); }
+    }
+
+    void AccountResponse(ushort code)
+    {
+        if (code != 0)
+        {
+            Disconnect(code switch
+            {
+                31 => "이미 접속 중인 계정입니다.",
+                33 => "아이디와 비밀번호를 확인해 주세요.",
+                34 => "이미 사용 중인 아이디입니다. 다른 아이디를 입력해 주세요.",
+                35 => "사용할 수 없는 아이디 또는 비밀번호입니다.",
+                _ => "계정 정보를 처리하지 못했어요. 서버 상태를 확인해 주세요."
+            });
+            return;
+        }
+        // A successful registration is already an authenticated session.
+        bool registered = form == ui.registration;
+        CloseAccount();
+        ui.title.SetActive(false);
+        ui.me.text = myId;
+        ui.Notice(registered ? "회원가입 완료! 광장에 오신 걸 환영해요." : "");
+        Send(240);
+        Send(230);
     }
 
     void Send(ushort id, params byte[] data)
@@ -222,16 +239,18 @@ public sealed class PlazaClient : MonoBehaviour
         if (!loadingCourt && matchView == null && Input.GetKeyDown(KeyCode.Escape))
         {
             if (ui.guide.activeSelf) ui.guide.SetActive(false);
-            else if (ui.login.activeSelf) BackToTitle();
+            else if (form) BackToTitle();
             else if (browsing && !requestPending) CloseList();
             else if (inPlaza) chat.HandleEscape();
         }
-        if (ui.login.activeSelf && link == null && Input.GetKeyDown(KeyCode.Tab))
-        {
-            var next = ui.address.isFocused ? ui.account : ui.account.isFocused ? ui.password : ui.address;
-            next.ActivateInputField();
-        }
+        if (form && link == null && Input.GetKeyDown(KeyCode.Tab)) form.NextField();
         if (link == null) return;
+        if (accountDeadline > 0f && Time.unscaledTime >= accountDeadline)
+        {
+            Disconnect(form == ui.registration ? "가입 응답이 늦어지고 있어요. 로그인으로 가입 여부를 확인해 주세요." :
+                "접속 시간이 초과되었습니다. 서버 상태를 확인해 주세요.");
+            return;
+        }
         try { link.Poll(Receive); }
         catch (Exception e) when (e is IOException || e is System.Net.Sockets.SocketException || e is InvalidDataException)
         {
@@ -269,19 +288,9 @@ public sealed class PlazaClient : MonoBehaviour
             case 226:
                 chat.Receive(id, body);
                 break;
-            case 202 when length == 2:
-                ushort code = BitConverter.ToUInt16(body, 0);
-                if (code != 0)
-                {
-                    Disconnect(code == 31 ? "이미 접속 중인 계정입니다." : code == 33 ?
-                        "아이디와 비밀번호를 확인해 주세요." : "로그인 서버에 연결할 수 없습니다.");
-                    return;
-                }
-                ui.password.text = "";
-                ui.me.text = myId;
-                ui.Notice("");
-                Send(240);
-                Send(230);
+            case LoginResponse when length == 2 && form == ui.loginDialog:
+            case RegisterResponse when length == 2 && form == ui.registration:
+                AccountResponse(BitConverter.ToUInt16(body, 0));
                 break;
             case 231 when length == 10:
                 ui.stats.text = BitConverter.ToUInt16(body, 0) == 0
@@ -302,7 +311,7 @@ public sealed class PlazaClient : MonoBehaviour
                 lastDirection = Vector2Int.zero;
                 inPlaza = true;
                 ui.title.SetActive(false);
-                ui.login.SetActive(false);
+                accountDeadline = 0f;
                 ui.arena.SetActive(false);
                 ui.hosting.SetActive(false);
                 if (!readingResult) ShowPlaza();
@@ -512,9 +521,14 @@ public sealed class PlazaClient : MonoBehaviour
         ClearField();
         ui.arena.SetActive(false);
         ui.hosting.SetActive(false);
-        ConnectionButtons(true);
+        accountDeadline = 0f;
         if (message.Length == 0) BackToTitle();
-        else ShowLogin(message);
+        else
+        {
+            ui.title.SetActive(true);
+            if (!form) form = ui.loginDialog;
+            form.Show(message);
+        }
     }
 
     void OnDestroy()

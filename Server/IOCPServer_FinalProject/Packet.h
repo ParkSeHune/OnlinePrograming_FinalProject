@@ -25,6 +25,8 @@ enum class  PACKET_ID : UINT16
 	//Client
 	LOGIN_REQUEST = 201,
 	LOGIN_RESPONSE = 202,
+    REGISTER_REQUEST = 203,
+    REGISTER_RESPONSE = 204,
 
 	ROOM_ENTER_REQUEST = 206,
 	ROOM_ENTER_RESPONSE = 207,
@@ -82,6 +84,8 @@ struct LOGIN_REQUEST_PACKET : public PACKET_HEADER
 	char UserID[MAX_USER_ID_LEN + 1];
 	char UserPW[MAX_USER_PW_LEN + 1];
 };
+// Registration uses the same wire layout. Success also authenticates the session.
+using REGISTER_REQUEST_PACKET = LOGIN_REQUEST_PACKET;
 const size_t LOGIN_REQUEST_PACKET_SZIE = sizeof(LOGIN_REQUEST_PACKET);
 
 
@@ -91,6 +95,9 @@ struct LOGIN_RESPONSE_PACKET : public PACKET_HEADER
 };
 
 
+
+using REGISTER_RESPONSE_PACKET = LOGIN_RESPONSE_PACKET;
+static_assert(sizeof(REGISTER_REQUEST_PACKET) == 71 && sizeof(REGISTER_RESPONSE_PACKET) == 7);
 
 //- 룸에 들어가기 요청
 //const int MAX_ROOM_TITLE_SIZE = 32;
@@ -264,4 +271,3 @@ static_assert(sizeof(MY_RECORD_RESPONSE_PACKET) == 15);
 static_assert(sizeof(MATCH_STARTED_PACKET) == 42);
 static_assert(sizeof(MATCH_RESULT_PACKET) == 77);
 #pragma pack(pop) //위에 설정된 패킹설정이 사라짐
-

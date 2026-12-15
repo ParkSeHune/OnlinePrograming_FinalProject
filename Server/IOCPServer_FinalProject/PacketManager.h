@@ -41,7 +41,7 @@ private:
     void ProcessPacket();
     void ProcessEvent(const Event& event);
     void ProcessBytes(UINT32 client, const std::vector<char>& bytes);
-    void ProcessLogin(UINT32 client, UINT16 size, char* packet);
+    void ProcessAccount(UINT32 client, const PACKET_HEADER& header, const char* data);
     void ProcessEnterRoom(UINT32 client, UINT16 size, char* packet);
     void ProcessLeaveRoom(UINT32 client, UINT16 size, char* packet);
     void ProcessChatMessage(UINT32 client, const PACKET_HEADER& header, const char* data);

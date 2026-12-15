@@ -7,10 +7,9 @@ using UnityEngine.UI;
 public sealed class SkycourtUI : MonoBehaviour
 {
     [Header("Title and login")]
-    public GameObject title, login, guide;
-    public Button onlinePlay, practice, howTo, closeGuide, closeLogin, connect;
-    public TMP_InputField address, account, password;
-    public TMP_Text error;
+    public GameObject title, guide;
+    public Button onlinePlay, signUp, practice, howTo, closeGuide;
+    public AccountDialog loginDialog, registration;
 
     [Header("Plaza")]
     public GameObject plaza, notice;

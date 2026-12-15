@@ -1,6 +1,10 @@
 #include <winsock2.h>
 #include "RedisManager.h"
 #include <hiredis.h>
+#include <bcrypt.h>
+#include <array>
+#include <string_view>
+#pragma comment(lib, "bcrypt.lib")
 #include <charconv>
 #include <cstdio>
 #include <vector>
@@ -19,6 +23,52 @@ Reply Command(redisContext* connection, const std::vector<std::string>& argument
     }
     return Reply(static_cast<redisReply*>(redisCommandArgv(connection,
         static_cast<int>(data.size()), data.data(), sizes.data())), freeReplyObject);
+}
+
+// The Redis value is binary: a versioned prefix, a per-account salt, then a derived key.
+// Keep the Ver6 user ID key so SET NX also protects existing classroom accounts.
+constexpr std::string_view PasswordPrefix = "sc$pbkdf2-sha256$600000$";
+using Salt = std::array<UCHAR, 16>;
+using Digest = std::array<UCHAR, 32>;
+
+bool DerivePassword(std::string& password, Salt& salt, Digest& digest)
+{
+    return BCRYPT_SUCCESS(BCryptDeriveKeyPBKDF2(BCRYPT_HMAC_SHA256_ALG_HANDLE,
+        reinterpret_cast<PUCHAR>(password.data()), static_cast<ULONG>(password.size()),
+        salt.data(), static_cast<ULONG>(salt.size()), 600000,
+        digest.data(), static_cast<ULONG>(digest.size()), 0));
+}
+
+bool MakePasswordRecord(std::string& password, std::string& record)
+{
+    Salt salt;
+    Digest digest;
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, salt.data(), static_cast<ULONG>(salt.size()),
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG)) || !DerivePassword(password, salt, digest)) return false;
+    record.assign(PasswordPrefix);
+    record.append(reinterpret_cast<const char*>(salt.data()), salt.size());
+    record.append(reinterpret_cast<const char*>(digest.data()), digest.size());
+    return true;
+}
+
+ERROR_CODE VerifyPassword(std::string& password, std::string_view value)
+{
+    // Original Ver6 accounts store at most 32 bytes. New records are always longer.
+    if (value.size() <= MAX_USER_PW_LEN)
+        return value == password ? ERROR_CODE::NONE : ERROR_CODE::LOGIN_USER_INVALID_PW;
+    Salt salt;
+    Digest digest;
+    if (!value.starts_with(PasswordPrefix) ||
+        value.size() != PasswordPrefix.size() + salt.size() + digest.size())
+        return ERROR_CODE::LOGIN_USER_INVALID_PW;
+    value.remove_prefix(PasswordPrefix.size());
+    memcpy(salt.data(), value.data(), salt.size());
+    value.remove_prefix(salt.size());
+    if (!DerivePassword(password, salt, digest)) return ERROR_CODE::RECORD_STORAGE_ERROR;
+    volatile unsigned int difference = 0;
+    for (size_t i = 0; i < digest.size(); ++i)
+        difference = difference | (digest[i] ^ static_cast<UCHAR>(value[i]));
+    return difference == 0 ? ERROR_CODE::NONE : ERROR_CODE::LOGIN_USER_INVALID_PW;
 }
 
 // Validate both counters before the first write. A Lua runtime error does not undo prior writes.
@@ -108,6 +158,7 @@ void RedisManager::ProcessTasks()
             requests_.pop_front();
         }
         Execute(task);
+        if (!task.password.empty()) SecureZeroMemory(task.password.data(), task.password.size());
         task.password.clear();
         std::lock_guard lock(mutex_);
         responses_.push_back(std::move(task));
@@ -119,6 +170,12 @@ void RedisManager::Execute(RedisTask& task)
     std::vector<std::string> args;
     switch (task.kind) {
     case RedisTaskID::Login: args = {"GET", task.userId}; break;
+    case RedisTaskID::Register: {
+        std::string record;
+        if (!MakePasswordRecord(task.password, record)) return;
+        args = {"SET", task.userId, std::move(record), "NX"};
+        break;
+    }
     case RedisTaskID::ReadRecord: args = {"HMGET", "volley:stats:" + task.userId, "wins", "losses"}; break;
     case RedisTaskID::FinishMatch:
         args = {"EVAL", finishScript, "3", "volley:match:" + task.matchId,
@@ -136,9 +193,23 @@ void RedisManager::Execute(RedisTask& task)
         }
         switch (task.kind) {
         case RedisTaskID::Login:
-            task.result = reply->type == REDIS_REPLY_STRING &&
-                task.password == std::string_view(reply->str, reply->len)
-                ? ERROR_CODE::NONE : ERROR_CODE::LOGIN_USER_INVALID_PW;
+            task.result = reply->type == REDIS_REPLY_STRING
+                ? VerifyPassword(task.password, std::string_view(reply->str, reply->len))
+                : ERROR_CODE::LOGIN_USER_INVALID_PW;
+            break;
+        case RedisTaskID::Register:
+            if (reply->type == REDIS_REPLY_STATUS && std::string_view(reply->str, reply->len) == "OK")
+                task.result = ERROR_CODE::NONE;
+            else if (reply->type == REDIS_REPLY_NIL) {
+                task.result = ERROR_CODE::REGISTER_ID_TAKEN;
+                if (attempt != 0) {
+                    // The first SET may have succeeded before its response was lost.
+                    auto existing = Command(connection_, {"GET", task.userId});
+                    if (existing && existing->type == REDIS_REPLY_STRING &&
+                        std::string_view(existing->str, existing->len) == args[2])
+                        task.result = ERROR_CODE::NONE;
+                }
+            }
             break;
         case RedisTaskID::ReadRecord:
             if (reply->type == REDIS_REPLY_ARRAY && reply->elements == 2 &&

@@ -3,6 +3,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <string_view>
+#include <algorithm>
+#include <iterator>
 #pragma comment(lib, "ole32.lib")
 
 namespace {
@@ -15,9 +18,8 @@ T MakePacket(PACKET_ID id)
     return packet;
 }
 
-bool IsValidChat(const char* message)
+bool IsValidText(const char* message, size_t length, bool trimEdges = false)
 {
-    const auto length = strnlen_s(message, MAX_CHAT_MSG_SIZE + 1);
     if (!length || length > MAX_CHAT_MSG_SIZE) return false;
 
     wchar_t decoded[MAX_CHAT_MSG_SIZE];
@@ -25,12 +27,26 @@ bool IsValidChat(const char* message)
         static_cast<int>(length), decoded, MAX_CHAT_MSG_SIZE);
     WORD types[MAX_CHAT_MSG_SIZE];
     if (!count || !GetStringTypeW(CT_CTYPE1, decoded, count, types)) return false;
+    if (trimEdges && ((types[0] | types[count - 1]) & C1_SPACE)) return false;
     bool hasText = false;
     for (int i = 0; i < count; ++i) {
         if (types[i] & C1_CNTRL) return false;
         if (!(types[i] & C1_SPACE)) hasText = true;
     }
     return hasText;
+}
+
+bool IsValidAccount(const LOGIN_REQUEST_PACKET& request, bool signup)
+{
+    const auto idSize = strnlen_s(request.UserID, sizeof(request.UserID));
+    const auto pwSize = strnlen_s(request.UserPW, sizeof(request.UserPW));
+    if (!idSize || idSize > MAX_USER_ID_LEN || !pwSize || pwSize > MAX_USER_PW_LEN) return false;
+    // Game data and Ver6 account keys share a Redis database.
+    if (std::string_view(request.UserID, idSize).starts_with("volley:")) return false;
+    if (!signup) return true;
+    return IsValidText(request.UserID, idSize, true) && IsValidText(request.UserPW, pwSize) &&
+        std::all_of(request.UserID + idSize, std::end(request.UserID), [](char c) { return !c; }) &&
+        std::all_of(request.UserPW + pwSize, std::end(request.UserPW), [](char c) { return !c; });
 }
 }
 
@@ -142,7 +158,10 @@ void PacketManager::ProcessBytes(UINT32 client, const std::vector<char>& bytes)
         }
         if (header.PacketLength > buffer.size() - offset) break;
         switch (static_cast<PACKET_ID>(header.PacketId)) {
-        case PACKET_ID::LOGIN_REQUEST: ProcessLogin(client, header.PacketLength, data); break;
+        case PACKET_ID::LOGIN_REQUEST:
+        case PACKET_ID::REGISTER_REQUEST:
+            ProcessAccount(client, header, data);
+            break;
         case PACKET_ID::ROOM_ENTER_REQUEST: ProcessEnterRoom(client, header.PacketLength, data); break;
         case PACKET_ID::ROOM_LEAVE_REQUEST: ProcessLeaveRoom(client, header.PacketLength, data); break;
         case PACKET_ID::VOLLEYBALL_READY:
@@ -203,29 +222,32 @@ void PacketManager::ClearConnectionInfo(INT32 client)
     else user->Clear();
 }
 
-void PacketManager::ProcessLogin(UINT32 client, UINT16 size, char* data)
+void PacketManager::ProcessAccount(UINT32 client, const PACKET_HEADER& header, const char* data)
 {
-    if (size != sizeof(LOGIN_REQUEST_PACKET)) return;
-    auto& req = *reinterpret_cast<LOGIN_REQUEST_PACKET*>(data);
-    auto result = MakePacket<LOGIN_RESPONSE_PACKET>(PACKET_ID::LOGIN_RESPONSE);
+    const bool signup = header.PacketId == static_cast<UINT16>(PACKET_ID::REGISTER_REQUEST);
+    auto result = MakePacket<LOGIN_RESPONSE_PACKET>(signup ? PACKET_ID::REGISTER_RESPONSE : PACKET_ID::LOGIN_RESPONSE);
+    auto respond = [&](ERROR_CODE code) {
+        result.Result = static_cast<UINT16>(code);
+        SendPacketFunc(client, sizeof(result), reinterpret_cast<char*>(&result));
+    };
+    if (header.PacketLength != sizeof(LOGIN_REQUEST_PACKET) ||
+        !IsValidAccount(*reinterpret_cast<const LOGIN_REQUEST_PACKET*>(data), signup))
+        return respond(signup ? ERROR_CODE::REGISTER_INVALID_INPUT : ERROR_CODE::LOGIN_USER_INVALID_PW);
+
+    const auto& req = *reinterpret_cast<const LOGIN_REQUEST_PACKET*>(data);
     auto user = users_.GetUserByConnIdx(client);
-    if (!memchr(req.UserID, 0, sizeof(req.UserID)) || !req.UserID[0] ||
-        !memchr(req.UserPW, 0, sizeof(req.UserPW))) {
-        result.Result = static_cast<UINT16>(ERROR_CODE::LOGIN_USER_INVALID_PW);
-    } else if (user->GetLoginRequestId() || users_.FindUserIndexByID(req.UserID) >= 0) {
-        result.Result = static_cast<UINT16>(ERROR_CODE::LOGIN_USER_ALREADY);
-    } else {
-        RedisTask task;
-        task.kind = RedisTaskID::Login;
-        task.session = ++nextSession_;
-        task.clientIndex = client;
-        task.userId = req.UserID;
-        task.password = req.UserPW;
-        user->SetLoginRequestId(task.session);
-        redis_.PushTask(std::move(task));
-        return;
-    }
-    SendPacketFunc(client, sizeof(result), reinterpret_cast<char*>(&result));
+    if (user->GetLoginRequestId()) return respond(ERROR_CODE::LOGIN_USER_ALREADY);
+    if (users_.FindUserIndexByID(req.UserID) >= 0)
+        return respond(signup ? ERROR_CODE::REGISTER_ID_TAKEN : ERROR_CODE::LOGIN_USER_ALREADY);
+
+    RedisTask task;
+    task.kind = signup ? RedisTaskID::Register : RedisTaskID::Login;
+    task.session = ++nextSession_;
+    task.clientIndex = client;
+    task.userId = req.UserID;
+    task.password = req.UserPW;
+    user->SetLoginRequestId(task.session);
+    redis_.PushTask(std::move(task));
 }
 
 void PacketManager::ReadRecord(UINT32 client)
@@ -551,8 +573,9 @@ void PacketManager::ProcessRedisResult(const RedisTask& task)
 
     auto user = users_.GetUserByConnIdx(task.clientIndex);
     if (task.session != user->GetLoginRequestId()) return;
-    if (task.kind == RedisTaskID::Login) {
-        auto packet = MakePacket<LOGIN_RESPONSE_PACKET>(PACKET_ID::LOGIN_RESPONSE);
+    if (task.kind == RedisTaskID::Login || task.kind == RedisTaskID::Register) {
+        auto packet = MakePacket<LOGIN_RESPONSE_PACKET>(task.kind == RedisTaskID::Register
+            ? PACKET_ID::REGISTER_RESPONSE : PACKET_ID::LOGIN_RESPONSE);
         auto result = task.result;
         if (result == ERROR_CODE::NONE) result = users_.AddUser(task.userId.c_str(), task.clientIndex);
         if (result != ERROR_CODE::NONE) user->SetLoginRequestId(0);
@@ -631,7 +654,8 @@ void PacketManager::ProcessChatMessage(UINT32 client, const PACKET_HEADER& heade
     const char* message = data + sizeof(PACKET_HEADER);
     if (plazaChat ? !plaza_.Contains(client) : !inRoom) {
         response.Result = static_cast<INT16>(ERROR_CODE::CHAT_ROOM_INVALID_ROOM_NUMBER);
-    } else if (header.PacketLength != sizeof(ROOM_CHAT_REQUEST_PACKET) || !IsValidChat(message)) {
+    } else if (header.PacketLength != sizeof(ROOM_CHAT_REQUEST_PACKET) ||
+               !IsValidText(message, strnlen_s(message, MAX_CHAT_MSG_SIZE + 1))) {
         response.Result = static_cast<INT16>(ERROR_CODE::CHAT_INVALID_MESSAGE);
     }
     SendPacketFunc(client, sizeof(response), reinterpret_cast<char*>(&response));

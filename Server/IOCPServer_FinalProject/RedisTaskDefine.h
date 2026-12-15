@@ -3,7 +3,7 @@
 #include "ErrorCode.h"
 #include <string>
 
-enum class RedisTaskID { Login, ReadRecord, FinishMatch };
+enum class RedisTaskID { Login, Register, ReadRecord, FinishMatch };
 
 struct RedisTask
 {

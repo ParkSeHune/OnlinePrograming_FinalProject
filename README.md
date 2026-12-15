@@ -7,13 +7,13 @@
 | 하고 싶은 일 | 준비할 것 |
 | --- | --- |
 | 혼자 연습하기 | Unity에서 `MainMenu` 실행 → **배구 연습** |
-| 친구가 연 서버에 참가하기 | 서버 주소와 계정을 받아 [4단계](#4-unity-클라이언트-실행과-로그인)부터 진행 |
-| 직접 서버 열기 | 서버 PC에서 **1~3단계**를 진행한 뒤 두 플레이어 모두 **4단계**부터 진행 |
+| 친구가 연 서버에 참가하기 | 서버 주소를 받아 [3단계](#3-unity-클라이언트-실행)부터 진행 |
+| 직접 서버 열기 | 서버 PC에서 **1~2단계**를 진행한 뒤 두 플레이어 모두 **3단계**부터 진행 |
 | 한 PC에서 온라인 테스트하기 | 서버 1개와 클라이언트 2개를 실행하고 서로 다른 계정으로 로그인 |
 
 ## 게임 실행 방법
 
-**실행 순서**　Redis 시작 → 계정 등록 → IOCP 서버 실행 → Unity 로그인 → 매칭 → 경기 결과 확인
+**실행 순서**　Redis 시작 → IOCP 서버 실행 → Unity 회원가입 또는 로그인 → 매칭 → 경기 결과 확인
 
 ### 1. 서버 PC에서 Redis 실행
 
@@ -35,26 +35,9 @@ Get-Service -Name Memurai
 
 > 게임 서버는 같은 PC의 `127.0.0.1:6379`에 접속합니다. 현재 코드는 Redis 인증 없이 기본 DB 0을 사용합니다. 실습 전용 인스턴스를 사용하고 Redis 포트는 외부에 공개하지 마세요.
 
-### 2. Redis 명령창에서 두 계정 만들기
+서버 연결 확인을 마쳤다면 `exit`로 Redis 명령창을 닫아도 됩니다. Redis 서비스는 계속 실행됩니다. 계정은 게임 안에서 만듭니다.
 
-현재 클라이언트에는 회원가입 화면이 없습니다. 서버 담당자가 **Redis 명령창**에서 아래 명령을 한 줄씩 실행합니다. 게임 로그인에 사용하는 아이디가 키, 비밀번호가 값입니다.
-
-```redis
-SET volleyDemoA demo-pass NX
-SET volleyDemoB demo-pass NX
-EXISTS volleyDemoA volleyDemoB
-```
-
-- `SET`이 `OK`를 반환하면 새 계정이 생성됐습니다. [`NX` 옵션](https://redis.io/docs/latest/commands/set/)은 기존 값을 보존합니다. `(nil)`이면 해당 키가 이미 있으므로 기존 비밀번호를 사용하거나 새 아이디를 만드세요.
-- `EXISTS` 결과가 `2`이면 두 키가 모두 있습니다. `exit`로 명령창을 닫아도 Redis 서비스는 계속 실행됩니다.
-- 아이디와 비밀번호는 각각 UTF-8 기준 1~32바이트입니다. 강의 예제와 같은 평문 저장 방식이므로 **실습용 비밀번호만 사용하세요.**
-
-| 플레이어 | 아이디 | 비밀번호 |
-| --- | --- | --- |
-| 1 | `volleyDemoA` | `demo-pass` |
-| 2 | `volleyDemoB` | `demo-pass` |
-
-### 3. Visual Studio에서 IOCP 서버 실행
+### 2. Visual Studio에서 IOCP 서버 실행
 
 1. 서버 PC에 **Visual Studio 2026**의 **C++를 사용한 데스크톱 개발** 워크로드, MSVC `v145` 도구 집합과 Windows SDK를 설치합니다. Redis 연결용 hiredis 소스는 저장소에 포함되어 있습니다.
 2. [Server/IOCPServer_FinalProject.slnx](Server/IOCPServer_FinalProject.slnx)를 열고 상단 구성을 **Debug / x64**로 선택합니다.
@@ -66,18 +49,28 @@ EXISTS volleyDemoA volleyDemoB
 .\Server\x64\Debug\IOCPServer_FinalProject.exe 11021 6379
 ```
 
-### 4. Unity 클라이언트 실행과 로그인
+### 3. Unity 클라이언트 실행
 
 1. Unity Hub에서 저장소 루트(`Assets`, `Packages`, `ProjectSettings`가 함께 있는 폴더)를 추가하고 **Unity 6000.3.23f1**로 엽니다.
 2. [Assets/Scene/MainMenu.unity](Assets/Scene/MainMenu.unity)를 열고 **Play**를 누릅니다. [Game.unity](Assets/Scene/Game.unity)만 열고 Play를 누르면 바로 연습 경기가 시작됩니다.
-3. **온라인 대전**을 누르고 아래 표에 맞춰 **서버 주소**를 입력합니다. 서로 다른 아이디와 각 계정의 비밀번호를 입력하고 **광장 입장**을 누릅니다.
+3. 혼자 플레이하려면 **배구 연습**을 선택합니다. 온라인 대전을 하려면 아래에서 게임 서버 주소를 확인합니다.
 
-| 클라이언트 위치 | 로그인 화면의 서버 주소 |
+| 클라이언트 위치 | 회원가입·로그인 화면의 서버 주소 |
 | --- | --- |
 | 게임 서버와 같은 PC | `127.0.0.1:11021` |
 | 같은 네트워크의 다른 PC | 서버 PC에서 `ipconfig`로 확인한 현재 Wi-Fi 또는 이더넷의 IPv4 주소와 게임 포트. 예를 들어 `192.168.0.25:11021` |
 
-**한 PC에서 두 명을 테스트할 때**는 Unity의 **File → Build Profiles**에서 Windows를 선택하고 씬 목록에 `MainMenu`와 `Game`이 이 순서로 체크되어 있는지 확인합니다. **Build**로 저장소 밖에 빌드한 후 실행 파일 하나와 에디터 Play 화면 하나를 동시에 엽니다. 두 창 모두 `127.0.0.1:11021`을 입력하고 각각 `volleyDemoA`와 `volleyDemoB`로 로그인합니다. 키보드 입력은 현재 선택한 창에만 적용되므로 두 사람이 동시에 조작하려면 PC 두 대를 사용하세요.
+### 4. 회원가입과 로그인
+
+- **첫 접속**이라면 메인 메뉴에서 **회원가입**을 누릅니다. 게임 서버 주소, 아이디, 비밀번호, 비밀번호 확인을 입력하고 **가입하고 광장 입장**을 누르면 계정이 생성되고 바로 광장으로 이동합니다.
+- **가입한 적이 있다면** **온라인 대전**에서 같은 서버 주소와 계정 정보를 입력한 뒤 **로그인**을 누릅니다. 기존 Redis 실습 계정도 그대로 사용할 수 있습니다.
+- **이미 사용 중인 아이디**가 표시되면 다른 이름으로 가입하거나 창 아래의 **로그인**을 누릅니다. 두 창을 오갈 때 서버 주소와 아이디는 유지하고 비밀번호는 지웁니다.
+
+아이디와 비밀번호는 각각 UTF-8 기준 1~32바이트입니다. 한글 음절 한 글자는 보통 3바이트입니다. 공백만 입력하거나 아이디를 `volley:`로 시작할 수 없습니다. **Tab**으로 다음 칸으로 이동하고 마지막 칸에서 **Enter**로 제출할 수 있습니다.
+
+> 새 계정의 비밀번호는 서버가 개별 솔트와 함께 해시로 저장합니다. 현재 게임의 TCP 연결에는 TLS가 적용되지 않았으므로 신뢰할 수 있는 실습 네트워크에서 다른 서비스와 겹치지 않는 테스트용 비밀번호를 사용하세요.
+
+**한 PC에서 두 명을 테스트할 때**는 Unity의 **File → Build Profiles**에서 Windows를 선택하고 씬 목록에 `MainMenu`와 `Game`이 이 순서로 체크되어 있는지 확인합니다. **Build**로 저장소 밖에 빌드한 후 실행 파일 하나와 에디터 Play 화면 하나를 동시에 엽니다. 두 창 모두 `127.0.0.1:11021`을 입력하고 각자 다른 아이디(예시 `volleyDemoA`, `volleyDemoB`)로 가입합니다. 키보드 입력은 현재 선택한 창에만 적용되므로 두 사람이 동시에 조작하려면 PC 두 대를 사용하세요.
 
 ### 5. 매칭과 경기 진행
 
@@ -100,9 +93,10 @@ EXISTS volleyDemoA volleyDemoB
 
 온라인 승패는 게임 서버가 자동으로 판정합니다. 일반 경기에서는 서버 콘솔에 `finish`를 입력할 필요가 없습니다. 광장에 돌아오면 누적 승패가 갱신됩니다. 연습 경기와 승패 확정 전에 취소된 경기는 전적에 반영되지 않습니다.
 
-저장된 값을 직접 확인하려면 1단계의 **Redis 명령창**에서 다음을 실행합니다.
+서버 담당자가 계정과 전적을 확인하려면 1단계의 **Redis 명령창**에서 다음을 실행합니다. 예시 이름을 실제 아이디로 바꾸세요. `EXISTS` 결과가 2라면 두 계정 키가 모두 있습니다.
 
 ```redis
+EXISTS volleyDemoA volleyDemoB
 HMGET volley:stats:volleyDemoA wins losses
 HMGET volley:stats:volleyDemoB wins losses
 ```
@@ -116,10 +110,11 @@ HMGET volley:stats:volleyDemoB wins losses
 | 증상 | 확인할 사항 |
 | --- | --- |
 | `Redis connection failed on port 6379` | 서버 PC에서 `PING` 응답과 Redis 포트를 확인하고 IOCP 서버를 다시 실행합니다. |
-| 로그인 실패 또는 중복 접속 | Redis에 만든 아이디와 비밀번호를 확인합니다. 같은 계정은 동시에 두 번 접속할 수 없습니다. |
+| 가입 응답 시간 초과 | 서버와 클라이언트가 모두 회원가입을 지원하는 버전인지 확인합니다. 가입 직후 응답만 유실됐다면 같은 아이디로 로그인을 시도합니다. |
+| 로그인 실패 또는 중복 접속 | 가입한 서버 주소와 계정 정보를 확인합니다. 같은 계정은 동시에 두 번 접속할 수 없습니다. |
 | 다른 PC에서 접속 실패 | 서버 PC의 IPv4 주소와 게임 포트를 확인합니다. 두 PC가 서로 통신 가능한 네트워크에 있고 서버 PC의 방화벽에서 해당 네트워크의 게임 서버 TCP `11021` 연결을 허용하는지 확인합니다. |
 | 매칭 후 광장으로 돌아옴 | 두 클라이언트가 모두 15초 안에 준비 신호를 보내야 합니다. 두 쪽의 `Game` 씬 등록 상태와 접속 유지 여부를 확인합니다. |
-| 서버 콘솔에서 한글이 깨짐 | 서버를 종료하고 PowerShell에서 `chcp 949`를 실행한 뒤 같은 창에서 3단계의 실행 파일을 직접 실행합니다. |
+| 서버 콘솔에서 한글이 깨짐 | 서버를 종료하고 PowerShell에서 `chcp 949`를 실행한 뒤 같은 창에서 2단계의 실행 파일을 직접 실행합니다. |
 
 서버의 패킷 구조와 전적 저장 방식은 [서버 개발 문서](Server/README.md)에 정리되어 있습니다.
 
@@ -129,7 +124,7 @@ HMGET volley:stats:volleyDemoB wins losses
 
 | 화면 | 프리팹 |
 | --- | --- |
-| 메인·로그인·조작법 | TitleMenu, LoginDialog, ControlsDialog |
+| 메인·회원가입·로그인·조작법 | TitleMenu, SignUpDialog, LoginDialog, ControlsDialog |
 | 광장·플레이어 | PlazaHud, PlazaPlayer |
 | 공개방·한 줄 목록·대기실 | RoomDirectory, RoomListing, WaitingRoom |
 | 경기 배정 | CourtLoading |
@@ -140,7 +135,7 @@ HMGET volley:stats:volleyDemoB wins losses
 
 ### 씬 구성
 
-1. [MainMenu](Assets/Scene/MainMenu.unity)는 시작 씬입니다. [SkycourtCanvas](Assets/Prefabs/UI/SkycourtCanvas.prefab)에서 메인 메뉴, 로그인, 광장, 매칭, 채팅을 관리합니다.
+1. [MainMenu](Assets/Scene/MainMenu.unity)는 시작 씬입니다. [SkycourtCanvas](Assets/Prefabs/UI/SkycourtCanvas.prefab)에서 메인 메뉴, 회원가입, 로그인, 광장, 매칭, 채팅을 관리합니다.
 2. 연습을 선택하거나 온라인 매칭이 성사되면 [Game](Assets/Scene/Game.unity)을 추가로 불러와 활성 씬으로 전환합니다. 기존 TCP 연결과 입력 시스템을 유지합니다. 코트 카메라와 조명, [GameCanvas](Assets/Prefabs/UI/GameCanvas.prefab)는 Game에 속합니다. 에디터에서 Game만 열고 실행하면 바로 연습 경기가 시작됩니다.
 3. 종료 시 [MatchResultDialog](Assets/Prefabs/UI/MatchResultDialog.prefab)가 열립니다. 다시 연습하면 점수를 초기화하고, 복귀하면 Game 씬을 내립니다.
 
@@ -151,7 +146,7 @@ HMGET volley:stats:volleyDemoB wins losses
 | [GameLogic](Assets/Scripts/GameLogic) | Application/Match에서 경기 진행과 입력을, Domain/Match에서 연습용 경기 물리와 봇을 처리합니다. |
 | [Network](Assets/Scripts/Network) | Core는 TCP 연결, Lobby는 [광장 접속과 매칭](Assets/Scripts/Network/Lobby/PlazaClient.cs), Lobby/Message는 공용 채팅 메시지, Match는 경기 패킷을 담당합니다. |
 | [Objects](Assets/Scripts/Objects) | Lobby에서 광장 캐릭터와 이름표를, Match에서 3D 코트와 선수, 공을 표시합니다. |
-| [Presentation/UI](Assets/Scripts/Presentation/UI) | [SkycourtUI](Assets/Scripts/Presentation/UI/SkycourtUI.cs)는 화면과 버튼을 연결합니다. Lobby는 채팅창과 방 목록, Gameplay는 [경기 점수판](Assets/Scripts/Presentation/UI/Gameplay/MatchHud.cs)과 [결과 창](Assets/Scripts/Presentation/UI/Gameplay/MatchResultDialog.cs)을 담당합니다. |
+| [Presentation/UI](Assets/Scripts/Presentation/UI) | [SkycourtUI](Assets/Scripts/Presentation/UI/SkycourtUI.cs)는 화면과 버튼을 연결합니다. Lobby는 [회원가입·로그인 창](Assets/Scripts/Presentation/UI/Lobby/AccountDialog.cs), 채팅창과 방 목록, Gameplay는 [경기 점수판](Assets/Scripts/Presentation/UI/Gameplay/MatchHud.cs)과 [결과 창](Assets/Scripts/Presentation/UI/Gameplay/MatchResultDialog.cs)을 담당합니다. |
 
 ## IOCP 서버의 3D 경기 연동
 
