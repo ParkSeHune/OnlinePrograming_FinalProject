@@ -24,6 +24,13 @@ public:
 	}
 
 	UINT GetMaxRoomCount() { return mMaxRoomCount; }
+
+    Room* FindEmptyRoom()
+    {
+        for (auto room : mRoomList)
+            if (room->GetCurrentUserCount() == 0) return room;
+        return nullptr;
+    }
 		
 	UINT16 EnterUser(INT32 roomNumber_, User* user_)
 	{

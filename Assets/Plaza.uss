@@ -11,7 +11,7 @@
     position: absolute;
     left: 0; top: 0; right: 0; bottom: 0;
 }
-#hud, #arena { display: none; }
+#hud, #arena, #hosting, #directory { display: none; }
 .space { flex-grow: 1; }
 .bar {
     background-color: #fffdf1;
@@ -27,7 +27,7 @@
 .brand { color: #116a67; font-size: 24px; letter-spacing: 1px; }
 .title { font-size: 36px; margin: 6px 0 22px; white-space: normal; -unity-text-align: middle-center; }
 #online, #stats, #status { margin: 0 24px; }
-#status { color: #116a67; }
+#status { color: #116a67; font-size: 19px; white-space: normal; max-width: 340px; }
 Button {
     background-image: none;
     background-color: #ffca56;
@@ -55,7 +55,37 @@ Button.secondary:hover { background-color: #a9e9d6; }
     border-radius: 26px;
     -unity-text-align: middle-center;
 }
-#arena .card { width: 760px; }
+Button.lobby-action { background-color: #e2f3e8; min-width: 136px; margin-right: 12px; }
+Button.lobby-action:hover { background-color: #b6f0db; }
+#arena .card, #hosting .card, #directory .card { width: 760px; }
+.heading, .room-row, .seats { flex-direction: row; align-items: center; }
+#listMessage, .hint { margin: 18px 0 22px; font-size: 19px; color: #116a67; }
+#listMessage { -unity-text-align: middle-left; }
+#listMessage.failed { color: #ac362b; }
+#roomList { max-height: 340px; margin-bottom: 12px; }
+.room-row {
+    height: 68px;
+    background-color: #e2f3e8;
+    border-radius: 12px;
+    padding: 0 14px 0 20px;
+    margin-bottom: 8px;
+    flex-shrink: 0;
+}
+.room-number { color: #116a67; width: 106px; -unity-text-align: middle-left; }
+.host-id, .seat { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-id { flex-grow: 1; flex-basis: 0; -unity-text-align: middle-left; }
+.capacity { margin: 0 20px; }
+.room-row Button { min-width: 100px; height: 48px; font-size: 20px; }
+.seat {
+    flex-grow: 1;
+    flex-basis: 0;
+    height: 76px;
+    border-radius: 14px;
+    background-color: #ffda70;
+    padding: 0 14px;
+    -unity-text-align: middle-center;
+}
+.vacant { margin-left: 16px; color: #116a67; background-color: #e2f3e8; }
 TextField { margin: 6px 0; height: 48px; -unity-text-align: middle-left; }
 TextField > Label { min-width: 108px; width: 108px; color: #163845; }
 TextField > .unity-text-input {
