@@ -6,7 +6,10 @@ EditorBuildSettings:
   serializedVersion: 2
   m_Scenes:
   - enabled: 1
-    path: Assets/Plaza.unity
+    path: Assets/Scene/MainMenu.unity
     guid: 38fb3ae704b28cd47b739f305360cf6c
+  - enabled: 1
+    path: Assets/Scene/Game.unity
+    guid: 29f0b7232e85790479c61f1af05c2af4
   m_configObjects: {}
   m_UseUCBPForAssetBundles: 0

@@ -16,6 +16,7 @@
   </ItemGroup>
 <ItemGroup>
     <ClCompile Include="PacketManager.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="VolleyballGame.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="RedisManager.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="main.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\thirdparty\hiredis\async.c"><Filter>Source Files</Filter></ClCompile>
@@ -29,6 +30,7 @@
     <ClInclude Include="ErrorCode.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="Packet.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="PacketManager.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="VolleyballGame.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="Plaza.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="RedisManager.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="RedisTaskDefine.h"><Filter>Header Files</Filter></ClInclude>

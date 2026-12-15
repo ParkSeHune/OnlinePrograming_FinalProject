@@ -6,6 +6,7 @@
 #include <array>
 #include <deque>
 #include <map>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 
@@ -34,6 +35,7 @@ private:
         std::array<PlayerSlot, ROOM_CAPACITY> players;
         std::string winner;
         bool saving = false;
+        std::optional<volley::Game> game;
     };
     void Queue(Event event);
     void ProcessPacket();
@@ -42,7 +44,7 @@ private:
     void ProcessLogin(UINT32 client, UINT16 size, char* packet);
     void ProcessEnterRoom(UINT32 client, UINT16 size, char* packet);
     void ProcessLeaveRoom(UINT32 client, UINT16 size, char* packet);
-    void ProcessRoomChatMessage(UINT32 client, UINT16 size, char* packet);
+    void ProcessChatMessage(UINT32 client, const PACKET_HEADER& header, const char* data);
     void ReadRecord(UINT32 client);
     void ProcessRedisResult(const RedisTask& task);
     void EnterPlaza(UINT32 client);
@@ -55,6 +57,9 @@ private:
     void OnRoomLeave(int room, UINT32 client, bool disconnected);
     void PairWaitingPlayers();
     bool StartMatch(Room& room, bool fromPlaza);
+    void ProcessVolleyball(UINT32 client, const PACKET_HEADER& header, const char* data);
+    void TickVolleyball();
+    void SendVolleyballState(const std::string& id, const Match& match);
     void LeaveMatch(int room, int disconnected = -1);
     void ReturnToPlaza(Match& match, int disconnected = -1);
     void SaveMatch(const std::string& id, const std::string& winner);

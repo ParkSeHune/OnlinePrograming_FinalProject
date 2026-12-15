@@ -90,6 +90,12 @@ public:
         return true;
     }
 
+    void Broadcast(const std::function<void(UINT32, UINT32, char*)>& send, PACKET_HEADER& packet) const
+    {
+        for (const auto& [client, player] : players_)
+            send(client, packet.PacketLength, reinterpret_cast<char*>(&packet));
+    }
+
     void Tick(const std::function<void(UINT32, UINT32, char*)>& send)
     {
         const auto now = Clock::now();
@@ -116,8 +122,7 @@ public:
         for (const auto& [client, player] : players_)
             snapshot.Players[snapshot.Count++] = player.state;
         snapshot.PacketLength = static_cast<UINT16>(sizeof(PACKET_HEADER) + 1 + snapshot.Count * sizeof(PLAZA_PLAYER));
-        for (const auto& [client, player] : players_)
-            send(client, snapshot.PacketLength, reinterpret_cast<char*>(&snapshot));
+        Broadcast(send, snapshot);
     }
 
 private:

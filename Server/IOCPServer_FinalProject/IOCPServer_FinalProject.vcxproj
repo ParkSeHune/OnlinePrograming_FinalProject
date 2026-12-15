@@ -153,6 +153,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="PacketManager.cpp" />
+    <ClCompile Include="VolleyballGame.cpp" />
     <ClCompile Include="RedisManager.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="..\thirdparty\hiredis\async.c" />
@@ -166,6 +167,7 @@
     <ClInclude Include="ErrorCode.h" />
     <ClInclude Include="Packet.h" />
     <ClInclude Include="PacketManager.h" />
+    <ClInclude Include="VolleyballGame.h" />
     <ClInclude Include="Plaza.h" />
     <ClInclude Include="RedisManager.h" />
     <ClInclude Include="RedisTaskDefine.h" />

@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <windows.h>
+#include "VolleyballGame.h"
 
 struct PacketInfo
 {
@@ -34,6 +35,9 @@ enum class  PACKET_ID : UINT16
 	ROOM_CHAT_REQUEST = 221,
 	ROOM_CHAT_RESPONSE = 222,
 	ROOM_CHAT_NOTIFY = 223,
+    PLAZA_CHAT_REQUEST = 224,
+    PLAZA_CHAT_RESPONSE = 225,
+    PLAZA_CHAT_NOTIFY = 226,
     MY_RECORD_REQUEST = 230,
     MY_RECORD_RESPONSE = 231,
     MATCH_STARTED = 232,
@@ -53,6 +57,9 @@ enum class  PACKET_ID : UINT16
     ROOM_LIST_RESPONSE = 253,
     PUBLIC_ROOM_JOIN = 254,
     PUBLIC_ROOM_REJECTED = 255,
+    VOLLEYBALL_READY = 260,
+    VOLLEYBALL_INPUT = 261,
+    VOLLEYBALL_STATE = 262,
 };
 
 
@@ -219,6 +226,30 @@ struct PUBLIC_ROOM_REJECTED_PACKET : PACKET_HEADER
     UINT16 Result;
 };
 
+struct VOLLEYBALL_READY_PACKET : PACKET_HEADER
+{
+    UINT8 Version;
+    char MatchId[37];
+};
+
+struct VOLLEYBALL_INPUT_PACKET : VOLLEYBALL_READY_PACKET
+{
+    UINT32 Sequence;
+    INT8 Horizontal, Forward;
+    UINT8 Actions;
+};
+
+struct VOLLEYBALL_STATE_PACKET : VOLLEYBALL_READY_PACKET
+{
+    volley::State State;
+};
+
+static_assert(sizeof(VOLLEYBALL_READY_PACKET) == 5 + 38);
+static_assert(sizeof(VOLLEYBALL_INPUT_PACKET) == 5 + 45);
+static_assert(sizeof(VOLLEYBALL_STATE_PACKET) == 5 + 102);
+static_assert(sizeof(ROOM_CHAT_REQUEST_PACKET) == 262);
+static_assert(sizeof(ROOM_CHAT_RESPONSE_PACKET) == 7);
+static_assert(sizeof(ROOM_CHAT_NOTIFY_PACKET) == 295);
 static_assert(sizeof(ROOM_CREATE_RESPONSE_PACKET) == 11);
 static_assert(sizeof(PUBLIC_ROOM_INFO) == 41);
 static_assert(sizeof(ROOM_LIST_RESPONSE_PACKET) == 8 + MAX_MATCH_ROOMS * 41);

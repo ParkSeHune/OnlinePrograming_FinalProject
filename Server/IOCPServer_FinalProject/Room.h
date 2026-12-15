@@ -72,8 +72,8 @@ public:
 
 		// 원본은 CopyMemory 로 33 바이트를 통째로 복사해 짧은 ID 뒤에 쓰레기 바이트가 섞였다.
 		// 문자열은 끝(\0)까지만 복사하고 나머지는 0 으로 둔다.
-		strncpy_s(roomChatNtfyPkt.UserID, sizeof(roomChatNtfyPkt.UserID), userID_, _TRUNCATE);
-		strncpy_s(roomChatNtfyPkt.Msg, sizeof(roomChatNtfyPkt.Msg), msg_, _TRUNCATE);
+		memcpy(roomChatNtfyPkt.UserID, userID_, strnlen_s(userID_, MAX_USER_ID_LEN));
+		memcpy(roomChatNtfyPkt.Msg, msg_, strnlen_s(msg_, MAX_CHAT_MSG_SIZE));
 		SendToAllUser(sizeof(roomChatNtfyPkt), (char*)&roomChatNtfyPkt, clientIndex_, false);
 	}
 		

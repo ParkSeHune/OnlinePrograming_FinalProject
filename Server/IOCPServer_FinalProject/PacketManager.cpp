@@ -1,5 +1,6 @@
 ﻿#include "PacketManager.h"
 #include <objbase.h>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #pragma comment(lib, "ole32.lib")
@@ -12,6 +13,24 @@ T MakePacket(PACKET_ID id)
     packet.PacketId = static_cast<UINT16>(id);
     packet.PacketLength = sizeof(T);
     return packet;
+}
+
+bool IsValidChat(const char* message)
+{
+    const auto length = strnlen_s(message, MAX_CHAT_MSG_SIZE + 1);
+    if (!length || length > MAX_CHAT_MSG_SIZE) return false;
+
+    wchar_t decoded[MAX_CHAT_MSG_SIZE];
+    const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, message,
+        static_cast<int>(length), decoded, MAX_CHAT_MSG_SIZE);
+    WORD types[MAX_CHAT_MSG_SIZE];
+    if (!count || !GetStringTypeW(CT_CTYPE1, decoded, count, types)) return false;
+    bool hasText = false;
+    for (int i = 0; i < count; ++i) {
+        if (types[i] & C1_CNTRL) return false;
+        if (!(types[i] & C1_SPACE)) hasText = true;
+    }
+    return hasText;
 }
 }
 
@@ -68,6 +87,9 @@ void PacketManager::FinishMatch(std::string matchId, std::string winnerId)
 void PacketManager::ProcessPacket()
 {
     SetThreadDescription(GetCurrentThread(), L"Game logic");
+    using Clock = std::chrono::steady_clock;
+    using Frame = std::chrono::duration<std::int64_t, std::ratio<1, volley::TickRate>>;
+    auto lastFrame = std::chrono::time_point_cast<Frame>(Clock::now());
     for (;;) {
         std::deque<Event> events;
         {
@@ -80,6 +102,11 @@ void PacketManager::ProcessPacket()
         while (redis_.TakeResponseTask(response)) ProcessRedisResult(response);
         PairWaitingPlayers();
         plaza_.Tick(SendPacketFunc);
+        // Bound catch-up after a stall so the packet queue still gets serviced.
+        const auto frame = std::chrono::time_point_cast<Frame>(Clock::now());
+        const auto count = std::min<std::int64_t>((frame - lastFrame).count(), 6);
+        lastFrame = frame;
+        for (int i = 0; i < count; ++i) TickVolleyball();
         if (events.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
@@ -118,7 +145,14 @@ void PacketManager::ProcessBytes(UINT32 client, const std::vector<char>& bytes)
         case PACKET_ID::LOGIN_REQUEST: ProcessLogin(client, header.PacketLength, data); break;
         case PACKET_ID::ROOM_ENTER_REQUEST: ProcessEnterRoom(client, header.PacketLength, data); break;
         case PACKET_ID::ROOM_LEAVE_REQUEST: ProcessLeaveRoom(client, header.PacketLength, data); break;
-        case PACKET_ID::ROOM_CHAT_REQUEST: ProcessRoomChatMessage(client, header.PacketLength, data); break;
+        case PACKET_ID::VOLLEYBALL_READY:
+        case PACKET_ID::VOLLEYBALL_INPUT:
+            ProcessVolleyball(client, header, data);
+            break;
+        case PACKET_ID::ROOM_CHAT_REQUEST:
+        case PACKET_ID::PLAZA_CHAT_REQUEST:
+            ProcessChatMessage(client, header, data);
+            break;
         case PACKET_ID::MY_RECORD_REQUEST:
             if (header.PacketLength == sizeof(header)) ReadRecord(client);
             break;
@@ -347,11 +381,13 @@ bool PacketManager::StartMatch(Room& room, bool fromPlaza)
     StringFromGUID2(guid, text, 39);
     std::string id(36, 0);
     for (size_t i = 0; i < id.size(); ++i) id[i] = static_cast<char>(text[i+1]);
-    Match match{room.GetRoomNumber(), fromPlaza};
+    auto [it, inserted] = matches_.try_emplace(id, Match{room.GetRoomNumber(), fromPlaza});
+    if (!inserted) return false;
+    auto& match = it->second;
+    if (fromPlaza) match.game.emplace(guid.Data1);
     size_t index = 0;
     for (auto user : room.Players())
         match.players[index++] = {static_cast<UINT32>(user->GetNetConnIdx()), user->GetLoginRequestId(), user->GetUserId()};
-    if (!matches_.emplace(id, match).second) return false;
     auto packet = MakePacket<MATCH_STARTED_PACKET>(PACKET_ID::MATCH_STARTED);
     id.copy(packet.MatchId, sizeof(packet.MatchId) - 1);
     for (UINT8 side = 0; side < 2; ++side) {
@@ -365,8 +401,67 @@ bool PacketManager::StartMatch(Room& room, bool fromPlaza)
         }
         SendPacketFunc(player.client, sizeof(packet), reinterpret_cast<char*>(&packet));
     }
+    // Unity opens the court only on a Waiting snapshot following 247 and 232.
+    if (match.game) SendVolleyballState(id, match);
     printf("Match %s: %s vs %s\n", id.c_str(), match.players[0].id.c_str(), match.players[1].id.c_str());
     return true;
+}
+
+void PacketManager::ProcessVolleyball(UINT32 client, const PACKET_HEADER& header, const char* data)
+{
+    const bool ready = header.PacketId == static_cast<UINT16>(PACKET_ID::VOLLEYBALL_READY);
+    if (header.Type != 0 || header.PacketLength != (ready ? sizeof(VOLLEYBALL_READY_PACKET)
+                                                          : sizeof(VOLLEYBALL_INPUT_PACKET))) return;
+    VOLLEYBALL_INPUT_PACKET packet{};
+    memcpy(&packet, data, header.PacketLength);
+    if (packet.Version != volley::Version || packet.MatchId[36] != 0) return;
+
+    const auto it = matches_.find(std::string(packet.MatchId, 36));
+    if (it == matches_.end()) return;
+    auto& match = it->second;
+    const auto user = users_.GetUserByConnIdx(client);
+    if (!match.game || !match.winner.empty() || match.room < 0 ||
+        user->GetCurrentRoom() != match.room || user->GetDomainState() != User::DOMAIN_STATE::ROOM) return;
+    // The socket and its login session determine the side, never the request.
+    for (int side = 0; side < ROOM_CAPACITY; ++side) {
+        const auto& slot = match.players[side];
+        if (slot.client != client || slot.session != user->GetLoginRequestId()) continue;
+        if (ready) match.game->Ready(side);
+        else match.game->Input(side, packet.Sequence, packet.Horizontal, packet.Forward, packet.Actions);
+        return;
+    }
+}
+
+void PacketManager::SendVolleyballState(const std::string& id, const Match& match)
+{
+    auto packet = MakePacket<VOLLEYBALL_STATE_PACKET>(PACKET_ID::VOLLEYBALL_STATE);
+    packet.Version = volley::Version;
+    id.copy(packet.MatchId, sizeof(packet.MatchId) - 1);
+    packet.State = match.game->Snapshot();
+    for (const auto& player : match.players)
+        SendPacketFunc(player.client, sizeof(packet), reinterpret_cast<char*>(&packet));
+}
+
+void PacketManager::TickVolleyball()
+{
+    for (auto it = matches_.begin(); it != matches_.end();) {
+        auto& [id, match] = *it++; // LeaveMatch can erase the current match.
+        if (!match.game || match.room < 0 || !match.winner.empty()) continue;
+        const bool publish = match.game->Advance();
+        if (match.game->ReadyTimedOut()) {
+            LeaveMatch(match.room);
+            continue;
+        }
+        if (!publish) continue;
+        SendVolleyballState(id, match);
+        const auto& state = match.game->Snapshot();
+        if (state.phase == volley::Phase::Finished) {
+            const int winner = state.score[0] > state.score[1] ? 0 : 1;
+            printf("Final %s: %u - %u, winner %s\n", id.c_str(),
+                   state.score[0], state.score[1], match.players[winner].id.c_str());
+            SaveMatch(id, match.players[winner].id);
+        }
+    }
 }
 
 void PacketManager::ReturnToPlaza(Match& match, int disconnected)
@@ -410,6 +505,11 @@ void PacketManager::SaveMatch(const std::string& id, const std::string& winner)
         return;
     }
     auto& match = it->second;
+    // The console can retry a failed save, but cannot decide a live game.
+    if (match.game && match.game->Snapshot().phase != volley::Phase::Finished) {
+        fprintf(stderr, "Match still in progress: %s\n", id.c_str());
+        return;
+    }
     const auto& left = match.players[0].id;
     const auto& right = match.players[1].id;
     if ((winner != left && winner != right) || (!match.winner.empty() && match.winner != winner)) {
@@ -519,31 +619,31 @@ void PacketManager::ProcessLeaveRoom(UINT32 clientIndex_, UINT16 packetSize_, ch
 }
 
 
-void PacketManager::ProcessRoomChatMessage(UINT32 clientIndex_, UINT16 packetSize_, char* pPacket_)
+void PacketManager::ProcessChatMessage(UINT32 client, const PACKET_HEADER& header, const char* data)
 {
-	if (packetSize_ != sizeof(ROOM_CHAT_REQUEST_PACKET)) return;
+    // Keep the channel explicit: a last plaza message can arrive after a match starts.
+    const bool plazaChat = header.PacketId == static_cast<UINT16>(PACKET_ID::PLAZA_CHAT_REQUEST);
+    auto response = MakePacket<ROOM_CHAT_RESPONSE_PACKET>(
+        plazaChat ? PACKET_ID::PLAZA_CHAT_RESPONSE : PACKET_ID::ROOM_CHAT_RESPONSE);
+    auto user = users_.GetUserByConnIdx(client);
+    auto room = rooms_.GetRoomByNumber(user->GetCurrentRoom());
+    const bool inRoom = room && user->GetDomainState() == User::DOMAIN_STATE::ROOM;
+    const char* message = data + sizeof(PACKET_HEADER);
+    if (plazaChat ? !plaza_.Contains(client) : !inRoom) {
+        response.Result = static_cast<INT16>(ERROR_CODE::CHAT_ROOM_INVALID_ROOM_NUMBER);
+    } else if (header.PacketLength != sizeof(ROOM_CHAT_REQUEST_PACKET) || !IsValidChat(message)) {
+        response.Result = static_cast<INT16>(ERROR_CODE::CHAT_INVALID_MESSAGE);
+    }
+    SendPacketFunc(client, sizeof(response), reinterpret_cast<char*>(&response));
+    if (response.Result != 0) return;
 
-	auto pRoomChatReqPacketet = reinterpret_cast<ROOM_CHAT_REQUEST_PACKET*>(pPacket_);
-		
-	if (!memchr(pRoomChatReqPacketet->Message, 0, sizeof(pRoomChatReqPacketet->Message))) return;
-	ROOM_CHAT_RESPONSE_PACKET roomChatResPacket{};
-	roomChatResPacket.PacketId = (UINT16)PACKET_ID::ROOM_CHAT_RESPONSE;
-	roomChatResPacket.PacketLength = sizeof(ROOM_CHAT_RESPONSE_PACKET);
-	roomChatResPacket.Result = (INT16)ERROR_CODE::NONE;
-
-	auto reqUser = users_.GetUserByConnIdx(clientIndex_);
-	auto roomNum = reqUser->GetCurrentRoom();
-				
-	auto pRoom = rooms_.GetRoomByNumber(roomNum);
-	if (pRoom == nullptr)
-	{
-		roomChatResPacket.Result = (INT16)ERROR_CODE::CHAT_ROOM_INVALID_ROOM_NUMBER;
-		SendPacketFunc(clientIndex_, sizeof(ROOM_CHAT_RESPONSE_PACKET), (char*)&roomChatResPacket);
-		return;
-	}
-		
-	SendPacketFunc(clientIndex_, sizeof(ROOM_CHAT_RESPONSE_PACKET), (char*)&roomChatResPacket);
-
-	pRoom->NotifyChat(clientIndex_, reqUser->GetUserId().c_str(), pRoomChatReqPacketet->Message);		
-}		   
-
+    const auto sender = user->GetUserId();
+    if (plazaChat) {
+        auto notification = MakePacket<ROOM_CHAT_NOTIFY_PACKET>(PACKET_ID::PLAZA_CHAT_NOTIFY);
+        sender.copy(notification.UserID, MAX_USER_ID_LEN);
+        memcpy(notification.Msg, message, strnlen_s(message, MAX_CHAT_MSG_SIZE));
+        plaza_.Broadcast(SendPacketFunc, notification);
+    } else {
+        room->NotifyChat(client, sender.c_str(), message);
+    }
+}
