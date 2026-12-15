@@ -187,6 +187,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 7948f68f137ddf840b9e171e03f021ee, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PlazaClient
+  plazaCamera: {fileID: 189637162}
 --- !u!1 &189637161
 GameObject:
   m_ObjectHideFlags: 0
