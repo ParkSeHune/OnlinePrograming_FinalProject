@@ -1,0 +1,199 @@
+.volley-hud {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    align-items: center;
+    color: #edf6f8;
+}
+
+.volley-header {
+    position: absolute;
+    left: 24px;
+    right: 24px;
+    top: 24px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.volley-name, .volley-button {
+    width: 140px;
+    -unity-text-align: middle-center;
+}
+
+.volley-name {
+    color: #e9fbf6;
+    font-size: 23px;
+    letter-spacing: 1px;
+    -unity-font-style: bold;
+}
+
+.volley-scoreboard {
+    min-width: 380px;
+    flex-direction: row;
+    justify-content: center;
+    align-items: center;
+    padding: 5px 10px;
+    background-color: rgba(12, 25, 40, 0.94);
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: #4e677c;
+}
+
+.volley-score {
+    min-width: 48px;
+    -unity-text-align: middle-center;
+    font-size: 36px;
+    -unity-font-style: bold;
+}
+
+.volley-team {
+    width: 148px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+}
+
+.volley-role, .volley-player {
+    width: 95px;
+    -unity-text-align: middle-center;
+}
+
+.volley-role {
+    font-size: 13px;
+    color: #c6d5e0;
+}
+
+.volley-player {
+    font-size: 16px;
+    -unity-font-style: bold;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.volley-left { color: #79efd0; }
+.volley-right {
+    color: #ffc285;
+    flex-direction: row-reverse;
+}
+
+.volley-goal {
+    min-width: 74px;
+    font-size: 14px;
+    color: #edf6f8;
+    -unity-text-align: middle-center;
+    -unity-font-style: bold;
+}
+
+.volley-status {
+    position: absolute;
+    top: 104px;
+    padding: 7px 23px;
+    font-size: 22px;
+    -unity-font-style: bold;
+    background-color: rgba(12, 25, 40, 0.9);
+    border-radius: 9px;
+    display: none;
+}
+
+.volley-button {
+    height: 40px;
+    margin: 0;
+    background-image: none;
+    background-color: #172e43;
+    color: #e9fbf6;
+    border-width: 1px;
+    border-color: #5d778c;
+    border-radius: 8px;
+    font-size: 17px;
+}
+
+.volley-button:hover { background-color: #294c63; }
+.volley-replay { position: absolute; top: 155px; }
+
+.volley-controls {
+    position: absolute;
+    bottom: 22px;
+    padding: 8px 15px;
+    font-size: 16px;
+    background-color: rgba(12, 25, 40, 0.88);
+    border-radius: 8px;
+}
+
+.room-chat {
+    position: absolute;
+    left: 22px;
+    bottom: 22px;
+    align-items: flex-start;
+    color: #edf6f8;
+}
+
+.room-chat-panel {
+    width: 318px;
+    padding: 9px 11px;
+    margin-bottom: 7px;
+    background-color: rgba(12, 25, 40, 0.94);
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: #4e677c;
+}
+
+#room-chat-title {
+    font-size: 16px;
+    -unity-font-style: bold;
+}
+
+#room-chat-history {
+    height: 108px;
+    margin: 4px 0;
+}
+
+.room-chat-line {
+    color: #daecee;
+    white-space: normal;
+    font-size: 14px;
+}
+
+#room-chat-status {
+    color: #ffc285;
+    font-size: 13px;
+}
+
+#room-chat-composer {
+    flex-direction: row;
+    align-items: center;
+}
+
+#room-chat-entry {
+    flex-grow: 1;
+    font-size: 15px;
+}
+
+#room-chat-entry .unity-text-input {
+    background-color: #f0f6f8;
+    color: #172e43;
+    padding: 3px 6px;
+}
+
+#room-chat-toggle, #room-chat-send {
+    min-width: 64px;
+    height: 30px;
+    padding: 0 9px;
+    margin: 0 0 0 5px;
+    background-color: #172e43;
+    color: #edf6f8;
+    border-width: 1px;
+    border-color: #5d778c;
+    border-radius: 7px;
+    font-size: 14px;
+}
+
+#room-chat-toggle {
+    margin-left: 0;
+}
+
+#room-chat-toggle:hover, #room-chat-send:hover {
+    background-color: #294c63;
+}

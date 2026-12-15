@@ -9,16 +9,20 @@ using static PlazaConnection;
 [RequireComponent(typeof(UIDocument))]
 public sealed class PlazaClient : MonoBehaviour
 {
-    VisualElement root, login, hud, arena, players;
-    Button connect, match;
+    VisualElement root, plazaScreen, login, hud, arena, players;
+    Button connect, match, practice;
     TextField address, account, password;
     readonly Dictionary<string, PlazaAvatar> avatars = new();
     readonly HashSet<string> visible = new();
     readonly List<string> removed = new();
     PlazaConnection link;
+    [SerializeField] Camera plazaCamera;
+    VolleyballMatch matchView;
+    RoomChat roomChat;
     string myId, opponent, currentMatch;
-    bool inPlaza, waiting;
+    bool inPlaza, waiting, hasAssignment;
     int side;
+    uint volleySequence;
     Vector2Int lastDirection;
     float refreshAt;
     Font font;
@@ -26,6 +30,7 @@ public sealed class PlazaClient : MonoBehaviour
     void Start()
     {
         root = GetComponent<UIDocument>().rootVisualElement;
+        plazaScreen = root.Q("screen");
         font = Font.CreateDynamicFontFromOSFont(new[] { "Malgun Gothic", "Apple SD Gothic Neo", "Arial" }, 24);
         root.style.unityFontDefinition = FontDefinition.FromFont(font);
         root.Q<Label>("me").enableRichText = false;
@@ -40,6 +45,8 @@ public sealed class PlazaClient : MonoBehaviour
         password.isPasswordField = true;
         connect = root.Q<Button>("connect");
         connect.clicked += Login;
+        practice = root.Q<Button>("practice");
+        practice.clicked += OpenPractice;
         match = root.Q<Button>("match");
         match.clicked += ToggleQueue;
         root.Q<Button>("logout").clicked += () => Disconnect("");
@@ -73,6 +80,7 @@ public sealed class PlazaClient : MonoBehaviour
         id.CopyTo(body, 0);
         pw.CopyTo(body, 33);
         connect.SetEnabled(false);
+        practice.SetEnabled(false);
         Label("error", "접속 중…");
         var connection = link = new PlazaConnection();
         try
@@ -155,7 +163,10 @@ public sealed class PlazaClient : MonoBehaviour
             case 241 when length == 2:
                 if (BitConverter.ToUInt16(body, 0) != 0) { Disconnect("광장에 입장할 수 없습니다."); return; }
                 if (inPlaza) return;
+                CloseCourt();
+                CloseChat();
                 currentMatch = null;
+                hasAssignment = false;
                 lastDirection = Vector2Int.zero;
                 inPlaza = true;
                 login.style.display = arena.style.display = DisplayStyle.None;
@@ -170,18 +181,34 @@ public sealed class PlazaClient : MonoBehaviour
                 Label("status", BitConverter.ToUInt16(body, 0) != 0 ? "매칭 신청을 확인해 주세요." :
                     waiting ? "상대를 찾고 있어요…" : "매칭을 취소했어요.");
                 break;
-            case 247 when length == 38:
+            case 247 when length == 38 && body[4] <= 1:
                 side = body[4];
                 opponent = ReadString(body, 5);
+                hasAssignment = true;
                 Label("room", $"경기장 {BitConverter.ToInt32(body, 0) + 1}    /    내 위치  {(side == 0 ? "왼쪽" : "오른쪽")}");
                 break;
             case 232 when length == 37:
-                currentMatch = ReadString(body, 0, 37);
+                string matchId = ReadString(body, 0, 37);
+                if (matchId == currentMatch) break;
+                CloseCourt();
+                CloseChat();
+                currentMatch = matchId;
                 ClearField();
                 arena.style.display = DisplayStyle.Flex;
                 Label("roster", side == 0 ? $"{myId}   vs   {opponent}" : $"{opponent}   vs   {myId}");
                 Label("matchId", currentMatch);
-                Label("result", "경기 시작 · 서버의 결과 판정을 기다리고 있어요.");
+                Label("result", "경기장 배정 완료 · 서버 상태를 기다리는 중");
+                roomChat = new RoomChat(root, chatBody => Send(RoomChatProtocol.Request, chatBody));
+                break;
+            case RoomChatProtocol.Response when roomChat != null && length == 2:
+                if (BitConverter.ToInt16(body, 0) != 0) roomChat.ReportSendFailure();
+                break;
+            case RoomChatProtocol.Notify when roomChat != null:
+                if (RoomChatProtocol.TryDecode(body, out string sender, out string message))
+                    roomChat.AddMessage(sender, message);
+                break;
+            case VolleyballProtocol.State:
+                ReceiveVolleyball(body);
                 break;
             case 248 when length == 37:
                 if (ReadString(body, 0, 37) == currentMatch) Label("status", "경기 취소 · 전적 변동 없음");
@@ -190,13 +217,69 @@ public sealed class PlazaClient : MonoBehaviour
                 if (BitConverter.ToUInt16(body, 0) == 0)
                 {
                     if (ReadString(body, 2, 37) == currentMatch)
-                        Label("status", ReadString(body, 39) == myId ? "승리!" : "패배");
+                    {
+                        string result = ReadString(body, 39) == myId ? "승리!" : "패배";
+                        string finalScore = matchView?.FinalScore;
+                        Label("status", finalScore == null ? result : $"{result}  ·  {finalScore}");
+                    }
                     Send(230);
                 }
                 else if (ReadString(body, 2, 37) == currentMatch)
+                {
+                    CloseCourt();
                     Label("result", "전적 저장 실패 · 서버 재시도를 기다리고 있어요.");
+                }
                 break;
         }
+    }
+
+    void OpenPractice()
+    {
+        if (link != null || matchView != null) return;
+        matchView = VolleyballMatch.Open(transform, root, CloseCourt);
+        ShowCourt();
+    }
+
+    void ReceiveVolleyball(byte[] body)
+    {
+        if (!hasAssignment || !Guid.TryParseExact(currentMatch, "D", out _) ||
+            !VolleyballProtocol.TryReadState(body, currentMatch, out var state)) return;
+        if (matchView != null)
+        {
+            matchView.Receive(state);
+            return;
+        }
+        if (state.Phase != VolleyballPhase.Waiting) return;
+        volleySequence = 0;
+        string matchId = currentMatch;
+        string left = side == 0 ? myId : opponent;
+        string right = side == 0 ? opponent : myId;
+        matchView = VolleyballMatch.Open(transform, root, () => Send(215), side, left, right,
+            input => Send(VolleyballProtocol.Input, VolleyballProtocol.MakeInput(matchId, ++volleySequence, input)), state, roomChat);
+        ShowCourt();
+        Send(VolleyballProtocol.Ready, VolleyballProtocol.MakeReady(matchId));
+    }
+
+    void CloseChat()
+    {
+        roomChat?.Remove();
+        roomChat = null;
+    }
+
+    void ShowCourt()
+    {
+        plazaScreen.style.display = DisplayStyle.None;
+        if (plazaCamera) plazaCamera.enabled = false;
+    }
+
+    void CloseCourt()
+    {
+        if (matchView == null) return;
+        matchView.gameObject.SetActive(false);
+        Destroy(matchView.gameObject);
+        matchView = null;
+        plazaScreen.style.display = DisplayStyle.Flex;
+        if (plazaCamera) plazaCamera.enabled = true;
     }
 
     void Snapshot(byte[] body)
@@ -246,10 +329,15 @@ public sealed class PlazaClient : MonoBehaviour
     {
         link?.Dispose();
         link = null;
+        CloseCourt();
+        CloseChat();
+        currentMatch = null;
+        hasAssignment = false;
         ClearField();
         arena.style.display = DisplayStyle.None;
         login.style.display = DisplayStyle.Flex;
         connect.SetEnabled(true);
+        practice.SetEnabled(true);
         Label("error", message);
     }
 
@@ -257,6 +345,7 @@ public sealed class PlazaClient : MonoBehaviour
     {
         link?.Dispose();
         link = null;
+        CloseChat();
         if (font) Destroy(font);
     }
 }

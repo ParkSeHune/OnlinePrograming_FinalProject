@@ -30,6 +30,7 @@
                     <ui:TextField name="password" label="비밀번호" password="true" />
                     <ui:Label name="error" />
                     <ui:Button name="connect" text="로그인" />
+                    <ui:Button name="practice" text="3D 배구 연습" class="secondary practice" />
                 </ui:VisualElement>
             </ui:VisualElement>
             <ui:VisualElement name="arena" class="overlay">

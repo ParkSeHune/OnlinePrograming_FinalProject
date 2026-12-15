@@ -45,6 +45,7 @@ Button:hover { background-color: #ffda85; }
 Button:active { background-color: #ffa747; border-bottom-width: 3px; }
 Button.secondary { background-color: #e2f3e8; height: 44px; min-width: 108px; font-size: 19px; border-width: 2px; }
 Button.secondary:hover { background-color: #a9e9d6; }
+Button.practice { margin-top: 10px; }
 .overlay { align-items: center; justify-content: center; background-color: rgba(10,45,58,0.38); }
 .card {
     padding: 36px 42px;
